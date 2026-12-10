@@ -78,6 +78,7 @@ impl Column {
 pub(crate) fn render(dv: Dv) -> impl IntoElement {
     let props = dv.props;
     let (scroll_dv, layout_dv) = (dv.clone(), dv.clone());
+    let (start_dv, end_dv) = (dv.clone(), dv.clone());
     let height = {
         let dv = dv.clone();
         move || dv.rows_height()
@@ -101,6 +102,8 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
                 .element_ref(&dv.vscroll)
                 .absolute()
                 .inset_0()
+                .on_scroll_drag_start(move |_: &Point<Points>| start_dv.gesture_started())
+                .on_scroll_end(move |_: &Point<Points>| end_dv.gesture_ended())
                 .on_scroll(move |e: &ScrollEvent| {
                     let y = e.offset.y;
                     scroll_dv.content_scroll_y.set(y);
