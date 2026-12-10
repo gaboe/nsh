@@ -114,9 +114,12 @@ width (the new side's horizontal scroll view, reported by its layout) less the r
 Latin text, between CJK characters as Unicode's line breaking allows, never inside a grapheme) at the last
 opportunity that fits, else at the edge, whitespace hanging past it (`geometry::wrap_starts`); the view draws each
 wrapped line as a `Text` of its spans, so rows' heights and what they
-show agree. Annotations (`annotations`, drawn by `renderAnnotation`) all render, not only those in view (they are few
-and their heights move the rows below them); each reports its height from its layout, and a split row's annotations
-stack on their side, the row taking the taller stack.
+show agree. Annotations (`annotations`, drawn by `renderAnnotation`) render only under the rows made (the ones in view
+and a reach around them, as the rows are: `view.rs` `annotations`), as a thread-heavy review has far more of them than
+a screen shows. Each reports its height from its layout; the rows are placed once for all the heights of a layout
+pass (`State::annotation_height`, then `State::place_reported` after the render), not once for each. An annotation
+that has not shown yet takes the mean height of those that did (`State::annotation_estimate`), so the rows below it
+are about where they will be, and a split row's annotations stack on their side, the row taking the taller stack.
 
 Revisions: `rev` (texts, rows, font, layout options, wrapping), `hl_rev` (highlighting progressed) and `geo` (rows
 moved: an annotation's height).

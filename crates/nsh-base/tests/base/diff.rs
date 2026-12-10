@@ -706,6 +706,35 @@ fn annotations_show_under_their_lines_while_they_show() {
 }
 
 #[test]
+fn only_the_annotations_near_the_view_are_made() {
+    // Forty annotations in a patch of 3000 rows, one every 75 rows, the
+    // first in the first rows and the last in the last.
+    let mut patch =
+        String::from("diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -1,3000 +1,3000 @@\n");
+    for line in 0..3000 {
+        patch.push_str(&format!(" line {}\n", line + 1));
+    }
+    let annotations = (0..40)
+        .map(|n| annotation(&format!("n{n}"), DiffSide::New, n * 75 + 20))
+        .collect();
+    let mut app = start(HarnessProps {
+        patch: Some(patch),
+        annotations,
+        ..texts("", "")
+    });
+    see(&mut app, "Note n0");
+    let notes = count_starting(&app, "Note ");
+    assert!((1..10).contains(&notes), "{notes} of 40 annotations made");
+    assert!(!app.shows("Note n39"));
+    // Scrolled to the end, those there are made and the first is not.
+    app.press("id:scroll-far").unwrap();
+    see(&mut app, "Note n39");
+    assert!(!app.shows("Note n0"));
+    let notes = count_starting(&app, "Note ");
+    assert!((1..10).contains(&notes), "{notes} of 40 annotations made");
+}
+
+#[test]
 fn a_patch_of_several_files_shows_each_under_its_header() {
     let patch = "\
 diff --git a/a.rs b/a.rs
