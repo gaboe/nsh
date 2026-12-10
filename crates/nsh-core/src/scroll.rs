@@ -3507,6 +3507,36 @@ mod tests {
     }
 
     #[test]
+    fn a_scroll_to_command_ends_a_thumb_drag() {
+        // A view that scrolls itself while the user drags the thumb (a
+        // list that keeps its rows in place as others above them change
+        // height) ends the drag: the thumb stops following the pointer
+        // until it is grabbed again. Such a view skips its own scroll while
+        // the drag lasts.
+        let host = TestHost::new(scroll_state((300.0, 10_000.0), false));
+        thumb_begin(&host);
+        thumb_move(&host, pt(0.0, 10.0));
+        let dragged = host.state.borrow().y.0;
+        assert!(dragged > 0.0);
+        assert!(matches!(
+            host.state.borrow().live.phase,
+            Phase::Thumb { .. }
+        ));
+        command(
+            &host,
+            &Command::ScrollTo {
+                x: Points(0.0),
+                y: Points(dragged + 50.0),
+                animated: false,
+            },
+        );
+        assert_eq!(host.state.borrow().y.0, dragged + 50.0);
+        assert!(matches!(host.state.borrow().live.phase, Phase::Idle));
+        thumb_move(&host, pt(0.0, 100.0));
+        assert_eq!(host.state.borrow().y.0, dragged + 50.0);
+    }
+
+    #[test]
     fn the_thumb_stays_under_the_pointer_when_the_content_grows_mid_drag() {
         // A list measures the rows a thumb drag reaches taller than it
         // guessed: its content doubles mid-drag. The thumb, grabbed half
