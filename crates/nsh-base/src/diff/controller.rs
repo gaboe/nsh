@@ -39,7 +39,9 @@ const TAB: usize = 4;
 /// numbered.
 pub(crate) struct Side {
     pub(crate) text: String,
-    rope: Rope,
+    /// The text as a rope, made the first time a line of it is highlighted
+    /// (a patch's sides are highlighted by their segments, so they never make one).
+    rope: std::cell::OnceCell<Rope>,
     /// The start of every line.
     starts: Vec<usize>,
     pub(crate) highlighter: Option<Highlighter>,
@@ -61,7 +63,7 @@ impl Side {
             columns = columns.max(display_columns(line_of(&text, &starts, line)));
         }
         Side {
-            rope: Rope::from_str(&text),
+            rope: std::cell::OnceCell::new(),
             text,
             starts,
             highlighter: None,
@@ -342,7 +344,8 @@ impl State {
         self.rows = if self.files.any() {
             let headers =
                 self.files.count() > 1 || props.render_file_header.get_untracked().is_some();
-            self.files.rows(options.layout, headers)
+            self.files
+                .rows(&self.old.text, &self.new.text, options.layout, headers)
         } else {
             layout::rows(
                 &self.model,
@@ -1336,10 +1339,11 @@ impl Dv {
                         let start = first.saturating_sub(GUESS_CONTEXT);
                         let start_offset = side.starts.get(start).copied().unwrap_or(0);
                         if let Some(h) = &mut side.highlighter {
+                            let rope = side.rope.get_or_init(|| Rope::from_str(&side.text));
                             let guess = (first > h.frontier().saturating_add(GUESS_DISTANCE))
-                                .then(|| h.guess(&side.rope, start, start_offset, last))
+                                .then(|| h.guess(rope, start, start_offset, last))
                                 .flatten();
-                            let job = h.job(&side.rope, last + LOOKAHEAD, SLICE);
+                            let job = h.job(rope, last + LOOKAHEAD, SLICE);
                             if guess.is_some() || job.is_some() {
                                 work.push((index, None, guess, job));
                             }
