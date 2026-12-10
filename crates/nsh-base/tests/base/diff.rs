@@ -9,8 +9,10 @@
 //! reports where its rows are scrolled, gives where each change is and
 //! scrolls to an offset, as an overview ruler needs.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use nsh_base::{
     DiffAnnotation, DiffChange, DiffExpand, DiffFile, DiffHunk, DiffHunkBounds, DiffInline,
