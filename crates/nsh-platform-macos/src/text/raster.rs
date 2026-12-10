@@ -1251,6 +1251,9 @@ struct Pool {
     /// Collections in a row since the last batch that looked again
     /// ([`RETRIES`]).
     retries: AtomicU32,
+    /// How many surfaces [`Pool::take`] made, for the tests to count.
+    #[cfg(test)]
+    made: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -1314,6 +1317,8 @@ impl Pool {
             last_batch: AtomicU64::new(0),
             armed: AtomicBool::new(false),
             retries: AtomicU32::new(0),
+            #[cfg(test)]
+            made: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1414,6 +1419,8 @@ impl Pool {
         }
         drop(pool);
         let surface = surface(w, h)?;
+        #[cfg(test)]
+        self.made.fetch_add(1, Ordering::Relaxed);
         let Ok(mut pool) = self.state.lock() else {
             return Some(surface);
         };
@@ -1579,7 +1586,7 @@ mod tests {
 
     use super::{
         super::CoreTextEngine, ATLAS_GAP, ATLAS_STEP, MOVE_AGE, POOL, Place, Pool, QUIET, RETRIES,
-        Raster, Rasters, SURFACE_STEP_X, State, prerender, stepped, surface_key,
+        Raster, Rasters, SURFACE_STEP_X, State, now, prerender, purgeable, stepped, surface_key,
     };
 
     /// What the probe layer paints.
@@ -2559,6 +2566,123 @@ mod tests {
             at(0.5),
             at(0.95),
             at(1.0)
+        );
+    }
+
+    /// A short text of a ticking page (a value that changes every tick), 12
+    /// points with a 16 point line.
+    fn value_item(engine: &CoreTextEngine, id: u32, value: u32) -> MountItem {
+        let mut text = AttributedText::default();
+        text.push(
+            &format!("{}.{} %", value / 10, value % 10),
+            ResolvedTextStyle {
+                font_size: Points(12.0),
+                line_height: Points(16.0),
+                ..ResolvedTextStyle::default()
+            },
+        );
+        let text = Arc::new(text);
+        let prepared = engine.prepare(&text);
+        let size = engine.measure(&prepared, Some(Points(96.0)));
+        let layout = engine.layout(&prepared, size);
+        MountItem::Text {
+            id,
+            text,
+            layout,
+            content: Bounds::new(Point::default(), size),
+        }
+    }
+
+    /// A page of 60 short texts that tick: each batch paints between 20 and
+    /// 60 of them with new values, so that the atlas's height moves by a
+    /// step or more from batch to batch while the last one stays shown. The
+    /// pool is collected between batches as it is when the page is quiet
+    /// (`POOL.collect(now, true)`); the second run also lets the system take
+    /// the memory of every volatile surface (`PurgeableEmpty`). Reports the
+    /// median and 95th percentile of `prerender`, the surfaces it made per
+    /// batch, and the surfaces the system had taken back before a batch.
+    /// `cargo test -p nsh-platform-macos --lib --release
+    /// bench_ticking_text_batches -- --ignored --nocapture`
+    #[test]
+    #[ignore = "ticking text batches benchmark"]
+    fn bench_ticking_text_batches() {
+        for system_takes_volatile in [false, true] {
+            ticking_text_batches(system_takes_volatile);
+        }
+    }
+
+    fn ticking_text_batches(system_takes_volatile: bool) {
+        const TEXTS: u32 = 60;
+        const BATCHES: usize = 40;
+        const FIRST: u32 = 30_000;
+        let engine = CoreTextEngine::default();
+        // Nothing an earlier run kept is left.
+        {
+            let mut pool = POOL.state.lock().unwrap();
+            pool.sizes.clear();
+            pool.bytes = 0;
+        }
+        let mut state = State::default();
+        let mut shown: Option<Rasters> = None;
+        let mut times = Vec::new();
+        let (mut made, mut taken_back) = (0usize, 0usize);
+        for k in 0..BATCHES {
+            let n = if k == 0 {
+                TEXTS
+            } else {
+                20 + (k as u32 * 13) % 41
+            };
+            let mut items = Vec::new();
+            if k == 0 {
+                for id in 0..TEXTS {
+                    items.push(MountItem::Frame {
+                        id: FIRST + id,
+                        frame: Bounds::new(Point::default(), Size::new(Points(96.0), Points(16.0))),
+                    });
+                }
+            }
+            for j in 0..n {
+                let id = FIRST + (k as u32 * 17 + j) % TEXTS;
+                items.push(value_item(&engine, id, (k as u32 * 37 + id) % 1000));
+            }
+            taken_back += POOL
+                .state
+                .lock()
+                .unwrap()
+                .sizes
+                .values()
+                .flatten()
+                .filter(|p| purgeability(&p.surface) == IOSurfacePurgeabilityState::PurgeableEmpty)
+                .count();
+            let before = POOL.made.load(std::sync::atomic::Ordering::Relaxed);
+            let t = std::time::Instant::now();
+            let rasters = prerender(&MountBatch { items }, 2.0, &mut state);
+            times.push(t.elapsed().as_secs_f64() * 1e6);
+            made += POOL.made.load(std::sync::atomic::Ordering::Relaxed) - before;
+            assert!(!rasters.0.is_empty());
+            // The batch before lets go of its surfaces once this one is shown.
+            shown = Some(rasters);
+            POOL.collect(now(), true);
+            if system_takes_volatile {
+                let mut pool = POOL.state.lock().unwrap();
+                for pooled in pool.sizes.values_mut().flatten() {
+                    if pooled.volatile {
+                        purgeable(&pooled.surface, IOSurfacePurgeabilityState::PurgeableEmpty);
+                    }
+                }
+            }
+        }
+        drop(shown);
+        let warm = &mut times[5..];
+        warm.sort_by(f64::total_cmp);
+        let at = |q: f64| warm[((warm.len() - 1) as f64 * q).round() as usize];
+        println!(
+            "ticking text batches (system takes volatile memory: {system_takes_volatile}): \
+             median {:.0}us p95 {:.0}us, surfaces made {:.2}/batch, taken back before a batch {:.2}/batch",
+            at(0.5),
+            at(0.95),
+            made as f64 / BATCHES as f64,
+            taken_back as f64 / BATCHES as f64,
         );
     }
 
