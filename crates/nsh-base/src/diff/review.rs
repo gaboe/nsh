@@ -61,6 +61,9 @@ pub(crate) struct Nav {
     inset_top: Points,
     /// The view got there.
     reached: bool,
+    /// It scrolls with an animation: the view aims at the target again the
+    /// same way while it is on its way.
+    animated: bool,
 }
 
 impl Nav {
@@ -543,14 +546,21 @@ impl Dv {
 
     /// The rows moved (annotations showed with another height than the
     /// rows took for them): the view aims at its target again, or keeps the
-    /// row that was at its top where it was.
+    /// row that was at its top where it was. Not while the user drags or
+    /// glides: a scroll the view asks for ends that, and the rows follow
+    /// the user's hand as they are.
     fn rows_moved(&self, top_row: Option<TopRow>) {
+        if self.gesture.get() {
+            return;
+        }
         if let Some(nav) = self.nav.get() {
             if nav.inset_top == self.content_inset_untracked().top
                 && let Some(offset) = self.target_offset(nav.target)
             {
                 if (offset - nav.y).abs() >= px(0.5) {
-                    self.scroll_to_target(nav.target, false);
+                    // An animation on its way aims at the new place, as
+                    // one: an instant scroll would cut it short.
+                    self.scroll_to_target(nav.target, nav.animated && !nav.reached);
                 }
                 return;
             }
@@ -615,13 +625,28 @@ impl Dv {
         let Some(offset) = self.target_offset(target) else {
             return;
         };
+        // The scroll ends the user's drag or glide.
+        self.gesture.set(false);
         self.nav.set(Some(Nav {
             target,
             y: offset,
             inset_top: self.content_inset_untracked().top,
             reached: (self.content_scroll_y.get_untracked() - offset).abs() < px(1.0),
+            animated,
         }));
         self.vscroll.scroll_to(point(px(0.0), offset), animated);
+    }
+
+    /// The user started to drag or fling the scroll view: the rows follow
+    /// the hand as they are (`rows_moved`), and no navigation aims any more.
+    pub(crate) fn gesture_started(&self) {
+        self.gesture.set(true);
+        self.nav.set(None);
+    }
+
+    /// The scroll view came to rest.
+    pub(crate) fn gesture_ended(&self) {
+        self.gesture.set(false);
     }
 
     /// The view scrolled to `y`: a navigation got there, or the user
@@ -697,6 +722,8 @@ impl Dv {
     pub(crate) fn set_scroll_offset(&self, y: Points) {
         // The last scroll asked for wins over a jump still waiting.
         self.drop_pending_jump();
+        // The scroll ends the user's drag or glide.
+        self.gesture.set(false);
         let end = self.scroll_range_end();
         let reached =
             (self.content_scroll_y.get_untracked() - y.clamp(Points::ZERO, end)).abs() < px(1.0);
@@ -709,6 +736,7 @@ impl Dv {
             y,
             inset_top: self.content_inset_untracked().top,
             reached,
+            animated: false,
         }));
         // The rows in view follow now; the scroll view reports `y` back.
         self.content_scroll_y.set(y);

@@ -16,7 +16,7 @@ use nsh_base::{
     DiffLayout, DiffLineRange, DiffSide, DiffView, DiffViewApi, DiffViewEvent, diff_view, input,
 };
 use nsh_core::{
-    MountItem, Size,
+    Command, MountItem, Size,
     platform::{Idiom, Os},
     prelude::*,
 };
@@ -2166,17 +2166,20 @@ fn scrolling_to_the_end_reaches_it_though_the_last_annotations_are_taller_than_t
     );
 }
 
-#[test]
-fn rows_in_view_stay_while_the_annotations_above_them_show_one_by_one() {
-    // An annotation every 75 rows, alternately 40 and 400 points tall: the
-    // mean of those that showed is far from the next one's height.
-    let annotations = (0..40)
+/// An annotation every 75 rows, alternately 40 and 400 points tall: the
+/// mean of those that showed is far from the next one's height.
+fn uneven_annotations() -> Vec<DiffAnnotation> {
+    (0..40)
         .map(|n| {
             let height = if n % 2 == 0 { 40 } else { 400 };
             annotation(&format!("n{n}@{height}"), DiffSide::New, n * 75 + 20)
         })
-        .collect();
-    let mut app = start(long_patch_view(3000, &[], annotations));
+        .collect()
+}
+
+#[test]
+fn rows_in_view_stay_while_the_annotations_above_them_show_one_by_one() {
+    let mut app = start(long_patch_view(3000, &[], uneven_annotations()));
     see(&mut app, "Note n0");
     app.press("id:scroll-20000").unwrap();
     settle(&mut app);
@@ -2207,6 +2210,41 @@ fn rows_in_view_stay_while_the_annotations_above_them_show_one_by_one() {
         );
         (row, y) = first(&app);
     }
+}
+
+#[test]
+fn a_drag_is_not_cut_by_the_rows_following_annotations_that_show_above_the_view() {
+    let mut app = start(long_patch_view(3000, &[], uneven_annotations()));
+    see(&mut app, "Note n0");
+    app.press("id:scroll-20000").unwrap();
+    settle(&mut app);
+    // The scrolls the view asks for from here on. Each one ends the user's
+    // drag or glide (the scroll view stops following the hand), and the
+    // headless drag, which goes on to its target, cannot show that.
+    let asked = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let into = asked.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let MountItem::Command {
+                command: Command::ScrollTo { y, .. },
+                ..
+            } = item
+                && y.0 > 0.0
+            {
+                into.lock().unwrap().push(y.0);
+            }
+        }
+    });
+    // Up through several annotations that have not shown, the hand on the
+    // scroll bar all along.
+    app.scroll("id:diff", px(-6000.0)).unwrap();
+    // Only what came while the drag lasted: the rows may still follow once
+    // it is over.
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked.is_empty(),
+        "the view scrolled itself to {asked:?} while the user dragged it"
+    );
 }
 
 #[test]

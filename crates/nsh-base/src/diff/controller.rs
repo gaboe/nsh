@@ -897,6 +897,9 @@ pub(crate) struct Dv {
     pub(crate) hscroll_x: Rc<Cell<Points>>,
     /// The last navigation, while the view stays where it went.
     pub(crate) nav: Rc<Cell<Option<super::review::Nav>>>,
+    /// The user's drag or glide of the scroll view, until it comes to rest.
+    /// A scroll the view asks for (the anchor of `rows_moved`) would end it.
+    pub(crate) gesture: Rc<Cell<bool>>,
     /// The rows made last.
     rows_window: crate::window::RowWindow,
     /// The annotations the keyboard is in (an input of a comment being
@@ -947,6 +950,7 @@ impl Dv {
             hscroll: [element_ref(), element_ref()],
             hscroll_x: Rc::default(),
             nav: Rc::default(),
+            gesture: Rc::default(),
             rows_window: Default::default(),
             held: Rc::default(),
             held_rev: signal(0),
