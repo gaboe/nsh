@@ -7,7 +7,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{CGColor, CGContext, CGLineCap, CGPath};
 use objc2_core_text::{
-    CTFont, CTFontSymbolicTraits, CTFramesetter, CTLine, CTRun, kCTFontAttributeName,
+    CTFont, CTFontSymbolicTraits, CTFramesetter, CTLine, CTRun, CTTypesetter, kCTFontAttributeName,
     kCTRunDelegateAttributeName,
 };
 
@@ -642,6 +642,27 @@ unsafe fn collect_run_font_ptrs(
             len += 1;
         }
         Some((ptrs, len))
+    }
+}
+
+/// A framesetter for `attributed` that shapes the text once.
+///
+/// `CTFramesetter::with_attributed_string` shapes the string for measuring and
+/// framing, and the first `CTFramesetter::typesetter` on it shapes the string
+/// again for a new typesetter (the framesetter keeps that one). Built from a
+/// typesetter, the framesetter holds it from the start, so every
+/// `typesetter()` is a read. Lines, sizes and truncation come out as before.
+///
+/// # Safety
+///
+/// `attributed` must be a valid attributed string.
+pub unsafe fn framesetter_shaping_once(
+    attributed: &CFAttributedString,
+) -> CFRetained<CTFramesetter> {
+    // SAFETY: a valid attributed string, and the typesetter it makes.
+    unsafe {
+        let typesetter = CTTypesetter::with_attributed_string(attributed);
+        CTFramesetter::with_typesetter(&typesetter)
     }
 }
 

@@ -100,7 +100,9 @@
   suggested size from that frame's lines (`Prepared::frame_size`). Laying it out in a box that frame holds (as wide,
   or for flush-left text any width from its widest line to the one measured, and tall enough) takes those lines
   instead of typesetting them again (`Measured::fits`), so a measure and the layout after it, `first_baseline`'s
-  too, break the lines once. A text cut by `numberOfLines` is measured by CoreText alone and typeset again.
+  too, break the lines once. A text cut by `numberOfLines` is measured by CoreText alone and typeset again. A
+  `Prepared` shapes its string once: its framesetter is built from a typesetter (`framesetter_shaping_once`), so
+  breaking a line, truncating and framing all read that shaping.
 - A text engine whose lines take all that fits and whose `measure` reports the widest line's width says so
   (`TextEngine::breaks_lines_greedily`: macOS, Linux). The core then reuses a measurement for every maximum width from
   that width to the one measured (`measure_text`, `SameLines`), and measures a growing width a little ahead to cover

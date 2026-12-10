@@ -10,9 +10,9 @@ use nsh_core::{
 use nsh_platform_apple::{
     core_text::{
         TruncationGrowthCache, background_key, decoration_key, ellipsis_key,
-        ellipsis_reaching_past, ellipsis_token, line_ends_paragraph, paragraph_is_rtl,
-        reaches_past, slant_fallbacks, starts_rtl, strikethrough_key, styled_face,
-        truncated_line_growth, truncated_line_x, underline_key,
+        ellipsis_reaching_past, ellipsis_token, framesetter_shaping_once, line_ends_paragraph,
+        paragraph_is_rtl, reaches_past, slant_fallbacks, starts_rtl, strikethrough_key,
+        styled_face, truncated_line_growth, truncated_line_x, underline_key,
     },
     generations::Generations,
 };
@@ -1280,6 +1280,8 @@ impl Prepared {
         }
     }
 
+    /// The typesetter the framesetter was built from
+    /// ([`framesetter_shaping_once`]), shaped already.
     fn typesetter(&self) -> CFRetained<CTTypesetter> {
         // SAFETY: a valid framesetter.
         unsafe { self.framesetter.typesetter() }
@@ -1438,7 +1440,7 @@ fn prepare_options(
     let string = engine.attributed_string(text, alignments, indent);
     let attributed: &CFAttributedString = &string;
     // SAFETY: a valid attributed string.
-    let framesetter = unsafe { CTFramesetter::with_attributed_string(attributed) };
+    let framesetter = unsafe { framesetter_shaping_once(attributed) };
     Prepared {
         framesetter,
         typesetting: RefCell::default(),

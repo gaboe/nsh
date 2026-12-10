@@ -2052,6 +2052,23 @@ line slots from a single `CTFrame`, and lazily boxing a one-entry `Option<Box<Tr
 headless trace keeps the documented 56 ops, 50 mount items and 15 nodes (789 µs commit, 3,872 µs first
 frame in one run); it does not measure CoreText.
 
+## Apple text shaped once
+
+`CTFramesetterCreateWithAttributedString` shapes the string, and the first `CTFramesetterGetTypesetter` on that
+framesetter shapes it again for a typesetter of its own (the second call returns the same one). Every text cut
+by `numberOfLines` asks for the typesetter to find its line break, so each prepared one-line label was shaped twice.
+`Prepared` now builds its framesetter from a typesetter (`framesetter_shaping_once`,
+`CTFramesetterCreateWithTypesetter`, macOS 10.14 and iOS 12), and `GetTypesetter` returns that typesetter.
+Sizes, line breaks, truncation and laid lines are unchanged: `a_text_shaped_once_typesets_as_before` compares both
+ways of building the framesetter for every ellipsize mode, 0 to 2 lines, left-to-right, right-to-left, CJK and
+attachments at five widths.
+
+`cargo test -p nsh-platform-macos --lib bench_prepare_measure_layout -- --ignored --nocapture --test-threads=1`
+times 200 gtop-like labels: the framesetter plus line break built both ways, and `prepare`, `measure` and
+`layout` of a one-line tail-truncated label. A standalone CoreText probe (Apple Silicon, macOS 27.2.1, 12 pt
+UI text, 3,000 strings, a framesetter and one line break) took 2.7 µs from the string and 1.8 µs from a typesetter;
+a typesetter alone takes 1.3 µs, so the removed second shaping is about 1 µs a text.
+
 ## Idle collections after text-only commits
 
 The engine's idle cycle collection (`collect_if_idle`) runs only after commits that made or detached nodes

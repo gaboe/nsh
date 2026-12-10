@@ -16,9 +16,10 @@ use nsh_core::{
 use nsh_platform_apple::{
     core_text::{
         TruncationGrowthCache, background_key, decoration_key, ellipsis_key,
-        ellipsis_reaching_past, ellipsis_token, ends_paragraph, flush_factor, line_ends_paragraph,
-        reaches_past, run_visual_span, slant_fallbacks, starts_rtl, strikethrough_key,
-        stroke_decoration, styled_face, truncated_line_growth, underline_key,
+        ellipsis_reaching_past, ellipsis_token, ends_paragraph, flush_factor,
+        framesetter_shaping_once, line_ends_paragraph, reaches_past, run_visual_span,
+        slant_fallbacks, starts_rtl, strikethrough_key, stroke_decoration, styled_face,
+        truncated_line_growth, underline_key,
     },
     generations::Generations,
 };
@@ -1055,6 +1056,8 @@ impl Prepared {
         }
     }
 
+    /// The typesetter the framesetter was built from
+    /// ([`framesetter_shaping_once`]), shaped already.
     fn typesetter(&self) -> CFRetained<CTTypesetter> {
         // SAFETY: a valid framesetter.
         unsafe { self.framesetter.typesetter() }
@@ -1313,7 +1316,7 @@ fn prepare_options(
     let string = engine.attributed_string(text, alignments, indent);
     let attributed: &CFAttributedString = &string;
     // SAFETY: a valid attributed string.
-    let framesetter = unsafe { CTFramesetter::with_attributed_string(attributed) };
+    let framesetter = unsafe { framesetter_shaping_once(attributed) };
     Prepared {
         framesetter,
         typesetting: Default::default(),
@@ -6803,6 +6806,177 @@ mod frame_measure {
         // Left-aligned text not cut by `numberOfLines` takes the measured
         // frame.
         assert!(reused * 5 > cases * 3, "{reused} of {} boxes", cases * 3);
+    }
+
+    /// A text is shaped once, as its framesetter is built from its
+    /// typesetter ([`framesetter_shaping_once`]). The sizes, line breaks and
+    /// lines come out as with a framesetter built from the string, for every
+    /// way of cutting a line.
+    #[test]
+    fn a_text_shaped_once_typesets_as_before() {
+        let engine = CoreTextEngine::default();
+        let texts = [
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "第 12 条消息：开始处理 T-1012，很快完成。窗口尺寸变化时每一段文字都要按新的宽度重新折行。",
+            "مرحبا بالعالم هذا نص عربي طويل بما يكفي ليلتف على عدة أسطر",
+            "mixed English and עברית text 😀 with emoji 👍🏽",
+            "short",
+            "",
+        ];
+        let mut cases = 0;
+        for text in texts {
+            for attachment in [false, true] {
+                for (rtl, direction) in [(false, None), (true, Some(true))] {
+                    for ellipsize in [
+                        EllipsizeMode::Tail,
+                        EllipsizeMode::Head,
+                        EllipsizeMode::Middle,
+                        EllipsizeMode::Clip,
+                    ] {
+                        for max_lines in [0, 1, 2] {
+                            let style = ResolvedTextStyle {
+                                font_size: Points(14.0),
+                                ..Default::default()
+                            };
+                            let mut t = AttributedText {
+                                rtl,
+                                writing_direction: direction,
+                                max_lines,
+                                ellipsize,
+                                ..Default::default()
+                            };
+                            let mut a = AttachmentAlignments::default();
+                            t.push(text, style);
+                            if attachment {
+                                t.push(
+                                    " BIG",
+                                    ResolvedTextStyle {
+                                        font_size: Points(30.0),
+                                        ..style
+                                    },
+                                );
+                                a.push(
+                                    &mut t,
+                                    Size::new(Points(20.0), Points(40.0)),
+                                    VerticalAlign::Middle,
+                                    style,
+                                );
+                            }
+                            let shaped_once = prepare_options(&engine, &t, &a, None);
+                            let mut from_string = prepare_options(&engine, &t, &a, None);
+                            let attributed: &CFAttributedString = &from_string.string;
+                            // SAFETY: a valid attributed string.
+                            from_string.framesetter =
+                                unsafe { CTFramesetter::with_attributed_string(attributed) };
+                            for width in [None, Some(37.0), Some(80.5), Some(150.0), Some(333.0)] {
+                                let width = width.map(Points);
+                                cases += 1;
+                                let measured = engine.measure(&shaped_once, width);
+                                assert_eq!(
+                                    measured,
+                                    engine.measure(&from_string, width),
+                                    "{text:?} {t:?} at {width:?}"
+                                );
+                                let wide = width.map_or(CGFloat::MAX, |w| w.0 as CGFloat);
+                                for lines in 1..=3 {
+                                    assert_eq!(
+                                        shaped_once.last_line(lines, wide),
+                                        from_string.last_line(lines, wide),
+                                        "{text:?} {t:?} at {width:?}, {lines} lines"
+                                    );
+                                }
+                                for size in [measured, Size::new(Points(60.0), measured.height)] {
+                                    assert_eq!(
+                                        shown(&lay_out(&shaped_once, size)),
+                                        shown(&lay_out(&from_string, size)),
+                                        "{text:?} {t:?} at {width:?} in {size:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, texts.len() * 2 * 2 * 4 * 3 * 5);
+    }
+
+    /// What shaping once saves, and the whole of a gtop-like table cell:
+    /// `cargo test -p nsh-platform-macos --lib bench_prepare_measure_layout -- --ignored --nocapture --test-threads=1`.
+    /// The first block times the two ways to build the typesetter a one-line
+    /// label breaks its line with; the second, `prepare`, `measure` and
+    /// `layout` of 200 labels (median of 5 sets).
+    #[test]
+    #[ignore = "native CoreText shaping benchmark"]
+    fn bench_prepare_measure_layout() {
+        const LABELS: usize = 200;
+        let engine = CoreTextEngine::default();
+        let texts: Vec<AttributedText> = (0..LABELS)
+            .map(|i| {
+                let label = if i % 2 == 0 {
+                    format!("process-name-{i}.app")
+                } else {
+                    format!("{}.{}%", i % 100, i % 10)
+                };
+                let mut text = AttributedText {
+                    max_lines: 1,
+                    ellipsize: EllipsizeMode::Tail,
+                    ..Default::default()
+                };
+                text.push(
+                    &label,
+                    ResolvedTextStyle {
+                        font_size: Points(12.0),
+                        ..Default::default()
+                    },
+                );
+                text
+            })
+            .collect();
+        let median = |mut times: [f64; 5]| {
+            times.sort_by(f64::total_cmp);
+            times[2]
+        };
+
+        let strings: Vec<_> = texts
+            .iter()
+            .map(|t| engine.attributed_string(t, &nsh_core::AttachmentAlignments::default(), None))
+            .collect();
+        let breaking = |shape: &dyn Fn(&CFAttributedString) -> CFRetained<CTFramesetter>| {
+            let mut times = [0.0; 5];
+            for time in &mut times {
+                let start = std::time::Instant::now();
+                for string in &strings {
+                    let attributed: &CFAttributedString = string;
+                    let framesetter = shape(attributed);
+                    // SAFETY: a valid framesetter and an offset within the string.
+                    let count = unsafe { framesetter.typesetter().suggest_line_break(0, 80.0) };
+                    std::hint::black_box(count);
+                }
+                *time = start.elapsed().as_secs_f64() * 1e6 / LABELS as f64;
+            }
+            median(times)
+        };
+        // Warm the font caches before either way is timed.
+        breaking(&|a| unsafe { CTFramesetter::with_attributed_string(a) });
+        let twice = breaking(&|a| unsafe { CTFramesetter::with_attributed_string(a) });
+        let once = breaking(&|a| unsafe { framesetter_shaping_once(a) });
+        eprintln!("framesetter + line break: {twice:.2} us/label from the string, {once:.2} once");
+
+        let mut times = [0.0; 5];
+        for time in &mut times {
+            let start = std::time::Instant::now();
+            for text in &texts {
+                let prepared = engine.prepare(text);
+                let size = engine.measure(&prepared, Some(Points(80.0)));
+                std::hint::black_box(engine.layout(&prepared, size));
+            }
+            *time = start.elapsed().as_secs_f64() * 1e6 / LABELS as f64;
+        }
+        eprintln!(
+            "prepare + measure + layout: {:.2} us/label (median of 5)",
+            median(times)
+        );
     }
 
     /// Once its lines exist a layout lets go of the framesetter, string
