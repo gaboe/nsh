@@ -10,6 +10,7 @@
 //! scrolls to an offset, as an overview ruler needs.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use nsh_base::{
     DiffAnnotation, DiffChange, DiffExpand, DiffFile, DiffHunk, DiffHunkBounds, DiffInline,
@@ -1987,4 +1988,249 @@ fn a_content_sized_view_with_a_content_inset_has_no_stray_scroll_range() {
     // A negative inset counts as none.
     app.press("id:pad-neg").unwrap();
     see(&mut app, "Scrolled 0 0 800 60 60");
+}
+
+// ---- D0: what opening and switching a patch costs, headless ----
+
+/// A patch of `hunks` hunks of 100 lines each, shaped like gsource's bench
+/// fixture: in every ten lines a `-` pair and a `+` triple.
+fn bench_patch(hunks: usize) -> String {
+    let mut out = String::new();
+    for hunk in 0..hunks {
+        let start = 1 + hunk * 160;
+        let (mut old, mut new) = (0, 0);
+        let mut body = String::new();
+        for k in 0..100 {
+            let line = format!(
+                "        let v{} = self.load{}(&mut tx, id, Kind::K{}); // {}",
+                (hunk + k) % 16,
+                (hunk * 3 + k) % 16,
+                (hunk + k * 7) % 16,
+                k * 31 + hunk
+            );
+            match k % 10 {
+                3 | 4 => {
+                    body.push('-');
+                    old += 1;
+                }
+                5..=7 => {
+                    body.push('+');
+                    new += 1;
+                }
+                _ => {
+                    body.push(' ');
+                    old += 1;
+                    new += 1;
+                }
+            }
+            body.push_str(&line);
+            body.push('\n');
+        }
+        out.push_str(&format!(
+            "@@ -{start},{old} +{start},{new} @@ impl Settlement {{\n"
+        ));
+        out.push_str(&body);
+    }
+    out
+}
+
+/// What the bench shows: a new view per open, or one view whose patch
+/// changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BenchMode {
+    Open,
+    Switch,
+}
+
+thread_local! {
+    static BENCH_MODE: std::cell::Cell<BenchMode> = const { std::cell::Cell::new(BenchMode::Open) };
+}
+
+static BENCH_SMALL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(1));
+static BENCH_MEDIUM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(30));
+static BENCH_HUGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(50));
+
+/// Each press moves on one step: the odd steps show the big patch. Open
+/// mode wraps the view one level deeper for the big patch, so the tree
+/// changes shape and the view is made again instead of patched.
+#[component]
+fn DiffBench() -> impl IntoElement {
+    let step = signal(0usize);
+    let big = move || step.get() % 2 == 1;
+    let shown = match BENCH_MODE.get() {
+        BenchMode::Open => dynamic(move || {
+            if big() {
+                view().size_full().child(
+                    view().size_full().child(
+                        diff_view()
+                            .layout(DiffLayout::Unified)
+                            .size_full()
+                            .patch(BENCH_HUGE.clone()),
+                    ),
+                )
+            } else {
+                view().size_full().child(
+                    diff_view()
+                        .layout(DiffLayout::Unified)
+                        .size_full()
+                        .patch(BENCH_SMALL.clone()),
+                )
+            }
+        }),
+        BenchMode::Switch => dynamic(move || {
+            diff_view()
+                .layout(DiffLayout::Unified)
+                .size_full()
+                .patch(if big() {
+                    BENCH_MEDIUM.clone()
+                } else {
+                    BENCH_SMALL.clone()
+                })
+        }),
+    };
+    view()
+        .size_full()
+        .on_press(move || step.update(|n| *n += 1))
+        .child(shown)
+}
+
+/// Commits until none comes, as `pump` does, timing each commit and its
+/// phases. Returns the first commit's time and the phases of each commit
+/// that changed something.
+fn pump_timed(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    phases: &mut Vec<nsh_core::CommitPhases>,
+) -> Option<Duration> {
+    let mut events = Vec::new();
+    let mut first = None;
+    loop {
+        let start = Instant::now();
+        let batch = core.commit();
+        if batch.is_some() {
+            first.get_or_insert(start.elapsed());
+            phases.push(core.take_commit_phases());
+        }
+        core.take_events(&mut events);
+        if events.is_empty() {
+            return first;
+        }
+        for event in events.drain(..) {
+            match event {
+                nsh_core::element::JsEvent::Event(id, kind, payload) => {
+                    core.component_event(id, kind, &payload);
+                }
+                nsh_core::element::JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => core.component_layout(host, id, &listener, frame),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `cargo test --release -p nsh-base --test base bench_diff_open_and_switch
+/// -- --ignored --nocapture`: a unified DiffView in a 1280 x 820 headless
+/// core, with content culling. The open mode opens the 5000-line patch from
+/// the 100-line one 15 times (a new view each time), the switch mode swaps
+/// the patch of one view between the 100-line and the 3000-line one 20
+/// times. Each press prints its time to the last commit, the first
+/// commit's time, the work its commits did (`WorkCounts`) and each
+/// commit's phases (`CommitPhases`).
+#[test]
+#[ignore = "a benchmark; run it in release with --ignored --nocapture"]
+fn bench_diff_open_and_switch() {
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    for (mode, presses) in [(BenchMode::Open, 30), (BenchMode::Switch, 20)] {
+        BENCH_MODE.set(mode);
+        let mut core =
+            nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
+        core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+        let first = core.commit().expect("the first frame");
+        let host = first
+            .items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Insert {
+                    parent: nsh_core::ROOT_ID,
+                    child,
+                    ..
+                } => Some(*child),
+                _ => None,
+            })
+            .expect("the root's host");
+        pump_timed(&mut core, &mut Vec::new());
+        core.set_phase_timing(true);
+        println!(
+            "{}: press | to last commit ms | first commit ms | commits | mount items | layouts | text measures",
+            if mode == BenchMode::Open {
+                "open"
+            } else {
+                "switch"
+            }
+        );
+        let (mut to_big, mut to_small) = (Vec::new(), Vec::new());
+        for press in 0..presses {
+            let before = core.work_counts();
+            let mut phases = Vec::new();
+            let start = Instant::now();
+            assert!(core.component_event(
+                host,
+                nsh_core::EventKind::Press,
+                &nsh_core::EventPayload::None
+            ));
+            let first = pump_timed(&mut core, &mut phases);
+            let wall = start.elapsed();
+            let work = core.work_counts().since(before);
+            let to = if press % 2 == 0 { "to big" } else { "to small" };
+            println!(
+                "{press:>3} {to:<9} {:>9.3} | {:>8.3} | {:>3} | {:>6} | {:>6} | {:>6}",
+                ms(wall),
+                first.map_or(0.0, ms),
+                work.commits,
+                work.mount_items,
+                work.layouts,
+                work.text_measures,
+            );
+            for (j, p) in phases.iter().enumerate() {
+                println!(
+                    "      commit {j}: apply {:.3} components {:.3} flush {:.3} layout {:.3} cull {:.3} lists {:.3} text {:.3} commands {:.3} mount {:.3}",
+                    ms(p.apply),
+                    ms(p.components),
+                    ms(p.flush),
+                    ms(p.layout),
+                    ms(p.cull),
+                    ms(p.lists),
+                    ms(p.text),
+                    ms(p.commands),
+                    ms(p.mount),
+                );
+            }
+            if mode == BenchMode::Switch || press % 2 == 0 {
+                to_big.push(wall);
+            } else {
+                to_small.push(wall);
+            }
+        }
+        let median = |mut v: Vec<Duration>| {
+            v.sort();
+            v.get(v.len() / 2).map_or(0.0, |d| ms(*d))
+        };
+        println!(
+            "median ms: {} {:.3}{}",
+            if mode == BenchMode::Open {
+                "open"
+            } else {
+                "switch"
+            },
+            median(to_big),
+            if mode == BenchMode::Open {
+                format!(" | back to small {:.3}", median(to_small))
+            } else {
+                String::new()
+            },
+        );
+    }
 }
