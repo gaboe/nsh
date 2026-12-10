@@ -85,6 +85,7 @@ use objc2_app_kit::{
     NSParagraphStyleAttributeName, NSPasteboard, NSResponder, NSScrollElasticity, NSScrollView,
     NSSecureTextField, NSSecureTextFieldCell, NSSpellChecker, NSText, NSTextAlignment,
     NSTextDelegate, NSTextField, NSTextFieldCell, NSTextFieldDelegate, NSTextInputClient,
+    NSTextInputTraitType,
     NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate,
     NSValidatedUserInterfaceItem, NSView, NSWritingDirection,
 };
@@ -3213,6 +3214,9 @@ impl InputState {
                 .caret_color
                 .map_or_else(|| self.text_color(), ns_color)
         };
+        // The field editor is shared by every field of the window and
+        // keeps what the last field set, so each focus sets it again.
+        apply_corrections(&view, &config);
         view.setInsertionPointColor(Some(&caret));
         let selection = config
             .selection_color
@@ -3797,22 +3801,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             text.setBaseWritingDirection(direction);
             text.setEditable(config.editable);
             text.setSelectable(true);
-            // Never in a password shown as plain text.
-            let correct = config.auto_correct && !config.visible_password();
-            text.setContinuousSpellCheckingEnabled(correct);
-            text.setAutomaticSpellingCorrectionEnabled(correct);
-            // Smart quotes, dashes and text replacement are the system's
-            // corrections too: off with `autoCorrect`, else the user's
-            // settings (Keyboard › Text Input), so typed code stays as typed.
-            text.setAutomaticQuoteSubstitutionEnabled(
-                correct && NSSpellChecker::isAutomaticQuoteSubstitutionEnabled(),
-            );
-            text.setAutomaticDashSubstitutionEnabled(
-                correct && NSSpellChecker::isAutomaticDashSubstitutionEnabled(),
-            );
-            text.setAutomaticTextReplacementEnabled(
-                correct && NSSpellChecker::isAutomaticTextReplacementEnabled(),
-            );
+            apply_corrections(text, config);
             apply_paragraph(text, storage, &style);
             apply_kern(text, Some(storage), input_kern(&config.style));
             let applied = apply_text_locale(text, Some(storage), config.locale);
@@ -4041,6 +4030,36 @@ fn kern(spacing: Option<Points>) -> Option<Retained<NSNumber>> {
 /// when given, its existing text (`apply_storage_kern`). Like the paragraph
 /// style, `setFont:` alone does not kern what is typed into a field editor or
 /// text view.
+/// What the system changes or suggests while the user types: spelling
+/// (marked and corrected), smart quotes and dashes, text replacement, text
+/// completion and inline predictions. All off with `autoCorrect: false`
+/// (and in a password shown as plain text), so typed code stays as typed;
+/// on, the user's settings (Keyboard › Text Input) decide.
+fn apply_corrections(text: &NSTextView, config: &InputConfig) {
+    let correct = config.auto_correct && !config.visible_password();
+    text.setContinuousSpellCheckingEnabled(correct);
+    text.setGrammarCheckingEnabled(correct);
+    text.setAutomaticSpellingCorrectionEnabled(correct);
+    text.setAutomaticQuoteSubstitutionEnabled(
+        correct && NSSpellChecker::isAutomaticQuoteSubstitutionEnabled(),
+    );
+    text.setAutomaticDashSubstitutionEnabled(
+        correct && NSSpellChecker::isAutomaticDashSubstitutionEnabled(),
+    );
+    text.setAutomaticTextReplacementEnabled(
+        correct && NSSpellChecker::isAutomaticTextReplacementEnabled(),
+    );
+    text.setAutomaticTextCompletionEnabled(
+        correct && NSSpellChecker::isAutomaticTextCompletionEnabled(),
+    );
+    // The inline grey suggestion after the caret (macOS 14 and later).
+    text.setInlinePredictionType(if correct {
+        NSTextInputTraitType::Default
+    } else {
+        NSTextInputTraitType::No
+    });
+}
+
 fn apply_kern(text: &NSTextView, storage: Option<&NSTextStorage>, spacing: Option<Points>) {
     // The locale update shares this deferral and reapplies both attributes
     // when composition ends. Never rewrite marked text.
