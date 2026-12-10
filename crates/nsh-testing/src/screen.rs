@@ -2334,6 +2334,18 @@ impl Screen {
         }
     }
 
+    /// Whether the input `selector` names lets the system correct and suggest
+    /// what is typed in it (its `autoCorrect`, true unless the app turned it
+    /// off); `None` when no input matches, an error when it names several.
+    pub fn input_auto_correct(&self, selector: &str) -> Result<Option<bool>, String> {
+        let parsed = Selector::parse(selector)?;
+        match self.input_view(&parsed) {
+            Pick::One(id) => Ok(self.input(id).map(|input| input.config.auto_correct)),
+            Pick::Many(n) => Err(format!("`{selector}` matches {n} inputs")),
+            Pick::None | Pick::Disabled => Ok(None),
+        }
+    }
+
     /// The input `selector` names, as [`Screen::input_text`] finds it.
     #[cfg(feature = "agent")]
     pub(crate) fn input_id(&self, selector: &str) -> Result<Option<NodeId>, String> {
