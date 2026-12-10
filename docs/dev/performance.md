@@ -82,6 +82,15 @@ macOS footprint, launch latency, idle CPU, and binary size (`nsh-platform-macos`
   `[512, 1024, 2048]` with `ATLAS_STEP = 32`. `ViewKind::Text` backing layers and
   `setTranslatesAutoresizingMaskIntoConstraints(false)` (`_NSViewLayoutAux`) are now lazy, and plain default-prop
   non-`Cell` `View`s box as pure `CALayer` leaves when their parent holds only leaf children (`takes_leaves`).
+- **Text raster surface pool (`text/raster.rs`)**: A page whose texts tick paints a batch whose atlas is a step
+  taller or shorter than the last tick's, which is still shown, so a pool that reused only the exact pixel size made
+  a new IOSurface per tick and faulted its pages in again. `Pool::take` now picks the smallest free surface of the
+  same width that is at least as tall and at most `REUSE_TALLER` (2) times as tall; the picture is the surface's top
+  left, shown through `contentsRect`. The pool counts itself quiet after `Pool::hold`: `QUIET` (1 s), or twice the
+  gap between the last two batches up to `HOLD_MAX` (10 s), so a label that ticks every few seconds keeps the
+  surfaces its last tick freed instead of marking them volatile just before they are needed. Measure with
+  `cargo test -p nsh-platform-macos --lib --release bench_ticking_text_batches -- --ignored --nocapture` (median and
+  95th percentile of `prerender`, surfaces made per batch, with and without the system taking volatile memory).
 - **Binary size (`Cargo.toml`, `nsh-cli`, `nsh-engine`, `nsh-core`)**: Cold/one-off crates build with
   `opt-level = "s"` (`"z"` for web) and `[profile.*.build-override] strip = "none"` (avoiding Xcode's stripped
   proc-macro linker error); `nsh_core::runtime::registries()` is gated behind `js-core`; terminal grid layout is
