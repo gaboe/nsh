@@ -1209,7 +1209,7 @@ fn surface(w: usize, h: usize) -> Option<CFRetained<IOSurfaceRef>> {
 /// size as the one it showed, and making an IOSurface is a call into the
 /// kernel that costs more than painting a short text into it.
 ///
-/// Once no batch came for [`QUIET`], the kept surfaces nothing shows are
+/// Once no batch came for [`Pool::hold`], the kept surfaces nothing shows are
 /// made volatile ([`Pool::collect`]); while batches keep coming (a label
 /// that ticks), those nothing has shown for [`QUIET`] are. Their memory no
 /// longer counts as the app's, which would otherwise keep the texts of a
@@ -1232,12 +1232,18 @@ const REUSE_TALLER: usize = 2;
 /// least recently used free ones are let go.
 const POOL_BYTES: usize = 64 << 20;
 
-/// How long no batch comes before the pool marks the surfaces nothing shows
-/// volatile: time for the main thread to apply the last batch and for the
-/// window server to let go of what it replaced. Batches that keep coming
-/// (a list scrolling) paint into the surfaces they free again soon, and
-/// marking those in between would cost two calls into the kernel each.
+/// How long no batch comes, at least, before the pool marks the surfaces
+/// nothing shows volatile: time for the main thread to apply the last batch
+/// and for the window server to let go of what it replaced. Batches that
+/// keep coming (a list scrolling) paint into the surfaces they free again
+/// soon, and marking those in between would cost two calls into the kernel
+/// each. A page whose batches come further apart than this (a label that
+/// ticks every few seconds) waits for [`Pool::hold`] instead.
 const QUIET: Duration = Duration::from_secs(1);
+
+/// The longest the pool waits for the next batch before it counts as quiet,
+/// whatever the page's cadence ([`Pool::hold`]).
+const HOLD_MAX: Duration = Duration::from_secs(10);
 
 /// How many times in a row a quiet pool looks again for surfaces only the
 /// window server still shows, before it waits for the next batch: it lets
@@ -1252,6 +1258,8 @@ struct Pool {
     dirty: AtomicBool,
     /// When the last batch came ([`now`]).
     last_batch: AtomicU64,
+    /// Nanoseconds between the last two batches, for [`Pool::hold`].
+    gap: AtomicU64,
     /// Whether a collection is due, so that one is at a time.
     armed: AtomicBool,
     /// Collections in a row since the last batch that looked again
@@ -1321,6 +1329,7 @@ impl Pool {
             }),
             dirty: AtomicBool::new(false),
             last_batch: AtomicU64::new(0),
+            gap: AtomicU64::new(0),
             armed: AtomicBool::new(false),
             retries: AtomicU32::new(0),
             #[cfg(test)]
@@ -1332,16 +1341,30 @@ impl Pool {
     /// [`QUIET`], the surfaces nothing shows are marked volatile. `after`
     /// looks again after a delay ([`collect_after`]).
     fn batch(&self, now: u64, after: impl FnOnce(Duration)) {
-        self.last_batch.store(now, Ordering::SeqCst);
+        let last = self.last_batch.swap(now, Ordering::SeqCst);
+        if last > 0 {
+            self.gap.store(now.saturating_sub(last), Ordering::SeqCst);
+        }
         self.retries.store(0, Ordering::SeqCst);
         if self.dirty.load(Ordering::SeqCst) && !self.armed.swap(true, Ordering::SeqCst) {
             after(QUIET);
         }
     }
 
+    /// How long no batch comes before the pool counts as quiet: [`QUIET`], or
+    /// twice the gap between the last two batches when that is longer (up to
+    /// [`HOLD_MAX`]). A page that ticks every 3 seconds paints into the
+    /// surfaces its last tick freed, which a collection 1 second after each
+    /// tick would have marked volatile (a call into the kernel, and pages
+    /// the system may have taken back) just before they are needed.
+    fn hold(&self) -> Duration {
+        Duration::from_nanos(self.gap.load(Ordering::SeqCst).saturating_mul(2))
+            .clamp(QUIET, HOLD_MAX)
+    }
+
     /// The collection due at `now`: marks the surfaces nothing shows
-    /// volatile if no batch came for [`QUIET`]; else only those nothing has
-    /// shown for [`QUIET`], and waits for the rest of it. A quiet pool looks
+    /// volatile if no batch came for [`Pool::hold`]; else only those nothing
+    /// has shown for [`QUIET`], and waits for the rest of it. A quiet pool looks
     /// again (up to [`RETRIES`] times) while the window server still shows
     /// a surface nothing else holds.
     fn due(&self, now: u64, after: impl FnOnce(Duration)) {
@@ -1350,9 +1373,10 @@ impl Pool {
         self.armed.store(false, Ordering::SeqCst);
         let quiet =
             Duration::from_nanos(now.saturating_sub(self.last_batch.load(Ordering::SeqCst)));
-        let again = self.collect(now, quiet >= QUIET);
-        let delay = if quiet < QUIET {
-            Some(QUIET - quiet)
+        let hold = self.hold();
+        let again = self.collect(now, quiet >= hold);
+        let delay = if quiet < hold {
+            Some(hold - quiet)
         } else if again && self.retries.fetch_add(1, Ordering::SeqCst) < RETRIES {
             Some(QUIET)
         } else {
@@ -1618,9 +1642,9 @@ mod tests {
     use objc2_quartz_core::CALayer;
 
     use super::{
-        super::CoreTextEngine, ATLAS_GAP, ATLAS_STEP, MOVE_AGE, POOL, Place, Pool, QUIET, RETRIES,
-        REUSE_TALLER, Raster, Rasters, SURFACE_STEP_X, State, now, prerender, purgeable, stepped,
-        surface_key,
+        super::CoreTextEngine, ATLAS_GAP, ATLAS_STEP, HOLD_MAX, MOVE_AGE, POOL, Place, Pool, QUIET,
+        RETRIES, REUSE_TALLER, Raster, Rasters, SURFACE_STEP_X, State, now, prerender, purgeable,
+        stepped, surface_key,
     };
 
     /// What the probe layer paints.
@@ -2992,6 +3016,34 @@ mod tests {
             purgeability(&label),
             IOSurfacePurgeabilityState::PurgeableNonVolatile
         );
+    }
+
+    #[test]
+    fn a_page_that_ticks_every_few_seconds_keeps_its_surfaces_for_the_next_tick() {
+        let ms = |ms: u64| ms * 1_000_000;
+        let pool = Pool::new();
+        let mut due = Vec::new();
+        let surface = pool.take(40, 29).unwrap();
+        let ptr: *const IOSurfaceRef = &*surface;
+        // Ticks 3s apart: quiet for QUIET is the rule of a page whose
+        // batches come every 400ms, not of this one.
+        pool.batch(ms(100), |delay| due.push(delay));
+        drop(surface);
+        pool.batch(ms(3100), |delay| due.push(delay));
+        assert_eq!(pool.hold(), Duration::from_secs(6));
+        assert_eq!(due, [QUIET]);
+        // 1s after the tick: its surface is kept for the next one, and the
+        // collection looks again once the page has been quiet for twice
+        // the gap.
+        pool.due(ms(4100), |delay| due.push(delay));
+        assert!(!volatile(&pool, ptr));
+        assert_eq!(due, [QUIET, Duration::from_secs(5)]);
+        pool.due(ms(9100), |delay| due.push(delay));
+        assert!(volatile(&pool, ptr));
+        assert_eq!(due.len(), 2);
+        // Slower pages do not hold the memory longer than HOLD_MAX.
+        pool.batch(ms(60_000), |delay| due.push(delay));
+        assert_eq!(pool.hold(), HOLD_MAX);
     }
 
     #[test]
