@@ -9,8 +9,9 @@ use nsh_core::prelude::*;
 use super::{
     DiffHunkBounds, DiffLine, DiffLineRange, DiffSide, DiffViewEvent,
     controller::{Dv, line_at, wrap_columns},
+    files,
     geometry::Geometry,
-    layout::Row,
+    layout::{self, Row},
 };
 
 /// A press selecting lines on their numbers, while it lasts.
@@ -34,13 +35,25 @@ pub(crate) struct LineDrag {
     extended: bool,
 }
 
-/// A navigation to a change: the view goes on from that change (not from
-/// where it is: a change near the end may not reach the top) until the
-/// user scrolls away.
+/// Where a scroll aims: a place of the rows, which moves while the
+/// annotations above it show (each takes the height it lays out).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Target {
+    /// The top of a change.
+    Hunk(usize),
+    /// The top of a file's header.
+    File(usize),
+    /// The end of the rows.
+    End,
+}
+
+/// A scroll to a target: the view aims at it again when the rows move,
+/// and goes on from a change (not from where it is: a change near the end
+/// may not reach the top) until the user scrolls away.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Nav {
-    /// The change.
-    hunk: usize,
+    /// Where it scrolls to.
+    target: Target,
     /// Where the view scrolls to, in content coordinates.
     y: Points,
     /// Top inset when the navigation started; an inset change shifts hunks
@@ -48,6 +61,24 @@ pub(crate) struct Nav {
     inset_top: Points,
     /// The view got there.
     reached: bool,
+}
+
+impl Nav {
+    /// The change it went to, `None` for another target.
+    fn hunk(&self) -> Option<usize> {
+        match self.target {
+            Target::Hunk(hunk) => Some(hunk),
+            _ => None,
+        }
+    }
+}
+
+/// The row at the top of the view before the rows move, and where its top
+/// was.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TopRow {
+    row: usize,
+    top: Points,
 }
 
 /// Where the rows are scrolled to, their size and the viewport's, as
@@ -459,6 +490,8 @@ impl Dv {
                 return;
             }
             st.text_box = width;
+            // What the annotations measured was at the width before.
+            st.widths_changed();
             let columns = wrap_columns(self.props.soft_wrap.get_untracked(), width, st.column);
             if columns == st.wrap_columns {
                 return;
@@ -472,7 +505,8 @@ impl Dv {
 
     /// Annotation `id` laid out `height` tall: the rows below it move, once
     /// every annotation of the layout pass has said how tall it is (each
-    /// would place the rows again, all of them).
+    /// would place the rows again, all of them). The view stays where it
+    /// was: on the target it scrolled to, else on the row at its top.
     pub(crate) fn annotation_laid_out(&self, id: &SharedString, height: Points) {
         if !self.st.borrow_mut().annotation_height(id, height) {
             return;
@@ -483,11 +517,57 @@ impl Dv {
             if dv.geo.try_get().is_none() {
                 return;
             }
+            let top_row = dv.top_row();
             let placed = dv.st.borrow_mut().place_reported();
             if placed {
                 dv.geo.update(|g| *g += 1);
+                dv.rows_moved(top_row);
             }
         });
+    }
+
+    /// The row at the top of the view (none while the view is at the very
+    /// top, which no row moving above it changes).
+    fn top_row(&self) -> Option<TopRow> {
+        let y = self.row_scroll_y();
+        if y <= Points::ZERO {
+            return None;
+        }
+        let st = self.st.borrow();
+        let row = st.geometry.row_at(y);
+        Some(TopRow {
+            row,
+            top: st.geometry.top(row),
+        })
+    }
+
+    /// The rows moved (annotations showed with another height than the
+    /// rows took for them): the view aims at its target again, or keeps the
+    /// row that was at its top where it was.
+    fn rows_moved(&self, top_row: Option<TopRow>) {
+        if let Some(nav) = self.nav.get() {
+            if nav.inset_top == self.content_inset_untracked().top
+                && let Some(offset) = self.target_offset(nav.target)
+            {
+                if (offset - nav.y).abs() >= px(0.5) {
+                    self.scroll_to_target(nav.target, false);
+                }
+                return;
+            }
+            self.nav.set(None);
+        }
+        let Some(top_row) = top_row else {
+            return;
+        };
+        let moved = self.st.borrow().geometry.top(top_row.row) - top_row.top;
+        if moved.abs() < px(0.5) {
+            return;
+        }
+        let offset = (self.content_scroll_y.get_untracked() + moved)
+            .clamp(Points::ZERO, self.scroll_range_end());
+        // The rows in view follow now; the scroll view reports `offset` back.
+        self.content_scroll_y.set(offset);
+        self.vscroll.scroll_to(point(px(0.0), offset), false);
     }
 
     /// The top of annotation `id`, `None` while it does not show.
@@ -512,16 +592,33 @@ impl Dv {
             .max(Points::ZERO)
     }
 
-    /// Scrolls `y` (in row coordinates) to the top of the view (as far as the
-    /// content goes), with an animation: to change `hunk`, which navigation
-    /// goes on from.
-    pub(crate) fn scroll_to_y(&self, y: Points, hunk: Option<usize>, animated: bool) {
+    /// Where the view scrolls to for `target`, in content coordinates:
+    /// its top at the top of the view, as far as the content goes. `None`
+    /// when the rows have no such place.
+    fn target_offset(&self, target: Target) -> Option<Points> {
+        let y = {
+            let st = self.st.borrow();
+            match target {
+                Target::Hunk(index) => st.geometry.top(layout::hunk_row(&st.rows, index)?),
+                Target::File(index) => st.geometry.top(files::file_row(&st.rows, index)?),
+                Target::End => return Some(self.scroll_range_end()),
+            }
+        };
         let top = self.content_inset_untracked().top;
-        let offset = (y + top).clamp(Points::ZERO, self.scroll_range_end());
-        self.nav.set(hunk.map(|hunk| Nav {
-            hunk,
+        Some((y + top).clamp(Points::ZERO, self.scroll_range_end()))
+    }
+
+    /// Scrolls to `target`, with an animation or at once. The view goes
+    /// on from a change it went to, and aims at the target again while the
+    /// rows move (`rows_moved`), until the user scrolls away.
+    pub(crate) fn scroll_to_target(&self, target: Target, animated: bool) {
+        let Some(offset) = self.target_offset(target) else {
+            return;
+        };
+        self.nav.set(Some(Nav {
+            target,
             y: offset,
-            inset_top: top,
+            inset_top: self.content_inset_untracked().top,
             reached: (self.content_scroll_y.get_untracked() - offset).abs() < px(1.0),
         }));
         self.vscroll.scroll_to(point(px(0.0), offset), animated);
@@ -600,7 +697,19 @@ impl Dv {
     pub(crate) fn set_scroll_offset(&self, y: Points) {
         // The last scroll asked for wins over a jump still waiting.
         self.drop_pending_jump();
-        let y = y.clamp(Points::ZERO, self.scroll_range_end());
+        let end = self.scroll_range_end();
+        let reached =
+            (self.content_scroll_y.get_untracked() - y.clamp(Points::ZERO, end)).abs() < px(1.0);
+        // As far as the rows go: the end moves while annotations that did
+        // not show take the height they lay out, and the view follows it.
+        let to_end = end > Points::ZERO && y >= end;
+        let y = y.clamp(Points::ZERO, end);
+        self.nav.set(to_end.then(|| Nav {
+            target: Target::End,
+            y,
+            inset_top: self.content_inset_untracked().top,
+            reached,
+        }));
         // The rows in view follow now; the scroll view reports `y` back.
         self.content_scroll_y.set(y);
         self.vscroll.scroll_to(point(px(0.0), y), false);
@@ -635,7 +744,9 @@ impl Dv {
             self.nav.set(None);
             return None;
         }
-        let at = spans.iter().position(|(hunk, ..)| *hunk == nav.hunk)?;
+        let at = spans
+            .iter()
+            .position(|(hunk, ..)| Some(*hunk) == nav.hunk())?;
         let len = spans.len() as isize;
         Some(spans[(at as isize + by).rem_euclid(len) as usize].0)
     }

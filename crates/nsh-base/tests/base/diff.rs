@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use nsh_base::{
     DiffAnnotation, DiffChange, DiffExpand, DiffFile, DiffHunk, DiffHunkBounds, DiffInline,
-    DiffLayout, DiffLineRange, DiffSide, DiffView, DiffViewApi, DiffViewEvent, diff_view,
+    DiffLayout, DiffLineRange, DiffSide, DiffView, DiffViewApi, DiffViewEvent, diff_view, input,
 };
 use nsh_core::{
     MountItem, Size,
@@ -116,6 +116,24 @@ fn hunks_text(hunks: &[DiffHunk]) -> String {
         .join(" ")
 }
 
+/// An annotation drawn as `Note <name>` for the id `<name>`; `<name>@<height>`
+/// is that many points tall, and `composer@…` holds an input.
+fn note(a: &DiffAnnotation) -> impl IntoElement + use<> {
+    let id = a.id.to_string();
+    let (name, height) = match id.split_once('@') {
+        Some((name, height)) => (name.to_string(), height.parse::<f32>().ok()),
+        None => (id.clone(), None),
+    };
+    let mut el = view().child(text(format!("Note {name}")));
+    if let Some(height) = height {
+        el = el.h(px(height));
+    }
+    if name == "composer" {
+        el = el.child(input().test_id("composer"));
+    }
+    el
+}
+
 /// A diff view of 800 × 400 at the top left (in a view `diff`); the app
 /// keeps the texts it reports (`Old "…"`, `New "…"` while short), counts
 /// its changes and has buttons for the ref's methods.
@@ -172,7 +190,7 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
             pressed.set(format!("{:?} {}", l.side, l.line))
         })
         .annotations(props.annotations.clone())
-        .render_annotation(|a: &DiffAnnotation| text(format!("Note {}", a.id)))
+        .render_annotation(note)
         .on_file_toggle(move |f: &DiffFile| toggled.set(format!("{} {}", f.index, f.collapsed)))
         .on_scroll(move |e: &DiffViewEvent| {
             if let DiffViewEvent::Scroll(offset, content, size) = e {
@@ -329,6 +347,17 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
                     Box::new(move |a| {
                         let o = a.scroll_offset();
                         offset.set(format!("{} {}", o.x.0, o.y.0));
+                    }),
+                ))
+                .child(button(
+                    "scroll-20000",
+                    Box::new(|a| a.set_scroll_offset(point(px(0.0), px(20_000.0)))),
+                ))
+                .child(button(
+                    "up-100",
+                    Box::new(|a| {
+                        let y = a.scroll_offset().y;
+                        a.set_scroll_offset(point(px(0.0), y - px(100.0)))
                     }),
                 ))
                 .child(button(
@@ -2016,4 +2045,193 @@ fn a_content_sized_view_with_a_content_inset_has_no_stray_scroll_range() {
     // A negative inset counts as none.
     app.press("id:pad-neg").unwrap();
     see(&mut app, "Scrolled 0 0 800 60 60");
+}
+
+/// A patch of `rows` unchanged lines `c0`, `c1`, …, in which the lines of
+/// `changed` read `d<n>` instead: one hunk per changed line.
+fn long_patch(rows: usize, changed: &[usize]) -> String {
+    let mut patch =
+        format!("diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -1,{rows} +1,{rows} @@\n");
+    for line in 0..rows {
+        if changed.contains(&line) {
+            patch.push_str(&format!("-c{line}\n+d{line}\n"));
+        } else {
+            patch.push_str(&format!(" c{line}\n"));
+        }
+    }
+    patch
+}
+
+/// A unified view of a patch of `rows` lines with `annotations`.
+fn long_patch_view(
+    rows: usize,
+    changed: &[usize],
+    annotations: Vec<DiffAnnotation>,
+) -> HarnessProps {
+    HarnessProps {
+        layout: DiffLayout::Unified,
+        patch: Some(long_patch(rows, changed)),
+        annotations,
+        ..texts("", "")
+    }
+}
+
+/// The top, in the window, of the first text on screen that reads `text`.
+fn y_of(app: &Headless, text: &str) -> Option<f32> {
+    app.screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.trim() == text))
+        .map(|n| n.bounds.origin.y.0)
+}
+
+/// What the view reported of its scrolling last, as numbers: the offset,
+/// the rows' height and the viewport's.
+fn scrolled_numbers(app: &Headless) -> (f32, f32, f32) {
+    let text = scrolled(app.screen()).expect("the view reported its scrolling");
+    let n: Vec<f32> = text.split(' ').map(|n| n.parse().unwrap()).collect();
+    (n[1], n[3], n[4])
+}
+
+/// Waits a while, for the layout passes that follow a scroll to settle.
+fn settle(app: &mut Headless) {
+    app.wait(std::time::Duration::from_millis(500)).unwrap();
+}
+
+#[test]
+fn an_annotation_that_showed_pushes_the_rows_below_it() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[],
+        vec![annotation("t1@160", DiffSide::New, 5)],
+    ));
+    see(&mut app, "Note t1");
+    settle(&mut app);
+    let (above, below) = (y_of(&app, "c5").unwrap(), y_of(&app, "c6").unwrap());
+    // The row's own height (20) and the annotation's 160.
+    assert!(
+        (below - above - 180.0).abs() < 1.0,
+        "c5 at {above}, c6 at {below}"
+    );
+}
+
+#[test]
+fn a_jump_lands_where_measured_heights_put_it_though_the_annotations_showed_after() {
+    // Hunk 1 is the line `c1600`; a thread 160 points tall is 3 rows above
+    // it and has not shown (nothing measured it) when the jump aims.
+    let mut app = start(long_patch_view(
+        3000,
+        &[100, 1600],
+        vec![
+            annotation("n0@20", DiffSide::New, 5),
+            annotation("t1@160", DiffSide::New, 1597),
+        ],
+    ));
+    see(&mut app, "Note n0");
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(0)");
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(1)");
+    settle(&mut app);
+    let y = y_of(&app, "c1600").expect("the changed line shows");
+    assert!(
+        y.abs() < 1.0,
+        "the change is at the top of the view, it is at {y}"
+    );
+}
+
+#[test]
+fn scrolling_to_the_end_reaches_it_though_the_last_annotations_are_taller_than_the_mean() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[],
+        vec![
+            annotation("n0@20", DiffSide::New, 5),
+            annotation("t1@160", DiffSide::New, 2990),
+        ],
+    ));
+    see(&mut app, "Note n0");
+    app.press("id:scroll-far").unwrap();
+    see(&mut app, "Note t1");
+    settle(&mut app);
+    let (offset, content, viewport) = scrolled_numbers(&app);
+    assert!(
+        (offset + viewport - content).abs() < 1.0,
+        "scrolled {offset} of {content}"
+    );
+    let last = y_of(&app, "c2999").expect("the last line shows");
+    assert!(
+        last < viewport,
+        "the last line is at {last}, below the view"
+    );
+}
+
+#[test]
+fn rows_in_view_stay_while_the_annotations_above_them_show_one_by_one() {
+    // An annotation every 75 rows, alternately 40 and 400 points tall: the
+    // mean of those that showed is far from the next one's height.
+    let annotations = (0..40)
+        .map(|n| {
+            let height = if n % 2 == 0 { 40 } else { 400 };
+            annotation(&format!("n{n}@{height}"), DiffSide::New, n * 75 + 20)
+        })
+        .collect();
+    let mut app = start(long_patch_view(3000, &[], annotations));
+    see(&mut app, "Note n0");
+    app.press("id:scroll-20000").unwrap();
+    settle(&mut app);
+    // The first row that shows whole, and where it is.
+    let first = |app: &Headless| {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .filter_map(|n| {
+                let text = n.text.as_ref()?.text.text.trim().to_string();
+                let y = n.bounds.origin.y.0;
+                (text.starts_with('c') && text[1..].parse::<u32>().is_ok() && y >= 0.0)
+                    .then_some((text, y))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("a row shows")
+    };
+    let (mut row, mut y) = first(&app);
+    // Up through 2 annotations' reach, 100 points at a time: every step
+    // moves the same row 100 points down, whatever shows above it.
+    for step in 0..40 {
+        app.press("id:up-100").unwrap();
+        app.wait(std::time::Duration::from_millis(300)).unwrap();
+        let now = y_of(&app, &row).expect("the row stays in view");
+        assert!(
+            (now - (y + 100.0)).abs() < 1.5,
+            "step {step}: {row} was at {y}, is at {now} after a 100 point scroll"
+        );
+        (row, y) = first(&app);
+    }
+}
+
+#[test]
+fn the_composer_stays_made_while_it_holds_the_keyboard() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[],
+        vec![annotation("composer@60", DiffSide::New, 5)],
+    ));
+    see(&mut app, "Note composer");
+    app.type_text("id:composer", "draft").unwrap();
+    // Far from its line, it stays: it has the keyboard (a wheel scroll
+    // leaves the focus where it is; a press on a button would not).
+    app.scroll("id:diff", px(60_000.0)).unwrap();
+    settle(&mut app);
+    assert!(app.shows("c2999"));
+    assert!(
+        app.shows("Note composer"),
+        "the composer was taken down with the keyboard in it"
+    );
+    // The keyboard leaves it: it goes with the rows around it.
+    app.press_key("tab").unwrap();
+    settle(&mut app);
+    assert!(
+        !app.shows("Note composer"),
+        "the composer stays made without the keyboard"
+    );
 }

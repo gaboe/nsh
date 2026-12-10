@@ -3,7 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
 };
@@ -19,6 +19,7 @@ use super::{
     geometry::{self, Geometry},
     layout::{self, Expansions, Header, Layout, Options, Row},
     model::{self, DiffModel, InlineMode},
+    review::Target,
 };
 use crate::{
     editor::{
@@ -222,6 +223,10 @@ pub(crate) struct State {
     /// The annotations' heights as they laid out, by id. Only the ones
     /// that showed have one; the others take [`State::annotation_estimate`].
     pub(crate) annotation_heights: HashMap<SharedString, Points>,
+    /// The heights measured at another width than the view has now (it
+    /// changed since): they place their own annotation's row, but leave the
+    /// mean that estimates the others until the annotation measures again.
+    heights_stale: HashSet<SharedString>,
     /// Heights reported since the last `place`: one `place` takes them all.
     heights_pending: bool,
     /// How many times `place` ran.
@@ -266,6 +271,7 @@ impl State {
             annotations: Vec::new(),
             placed: Vec::new(),
             annotation_heights: HashMap::new(),
+            heights_stale: HashSet::new(),
             heights_pending: false,
             #[cfg(test)]
             places: 0,
@@ -474,18 +480,47 @@ impl State {
     }
 
     /// The height an annotation that has not shown yet takes: the mean of
-    /// those that did, so the rows below it are about where they will be
-    /// once it shows (none showed: nothing).
+    /// those that did at the view's width, so the rows below it are about
+    /// where they will be once it shows (none showed: nothing; none at this
+    /// width yet: the mean of the others).
     fn annotation_estimate(&self) -> Points {
-        match self.annotation_heights.len() {
-            0 => Points::ZERO,
-            count => {
-                self.annotation_heights
-                    .values()
-                    .fold(Points::ZERO, |sum, height| sum + *height)
-                    / count as f32
+        let mut count = 0;
+        let mut sum = Points::ZERO;
+        for (id, height) in &self.annotation_heights {
+            if !self.heights_stale.contains(id) {
+                count += 1;
+                sum += *height;
             }
         }
+        if count == 0 {
+            for height in self.annotation_heights.values() {
+                count += 1;
+                sum += *height;
+            }
+        }
+        match count {
+            0 => Points::ZERO,
+            count => sum / count as f32,
+        }
+    }
+
+    /// The view's width changed: what the annotations measured is of
+    /// another width, until they measure again.
+    pub(crate) fn widths_changed(&mut self) {
+        self.heights_stale
+            .extend(self.annotation_heights.keys().cloned());
+    }
+
+    /// Takes `annotations` as the app's, and forgets the heights of those
+    /// that are gone.
+    pub(crate) fn set_annotations(&mut self, annotations: Vec<DiffAnnotation>) {
+        self.annotations = annotations;
+        if self.annotation_heights.is_empty() {
+            return;
+        }
+        let ids: HashSet<&SharedString> = self.annotations.iter().map(|a| &a.id).collect();
+        self.annotation_heights.retain(|id, _| ids.contains(id));
+        self.heights_stale.retain(|id| ids.contains(id));
     }
 
     /// Takes the height annotation `id` laid out. `true` when it is a new
@@ -493,7 +528,8 @@ impl State {
     /// the layout pass, which brings the heights of every annotation in it.
     pub(crate) fn annotation_height(&mut self, id: &SharedString, height: Points) -> bool {
         let known = self.annotation_heights.get(id).copied();
-        if known.is_some_and(|h| (h - height).abs() < px(0.5)) {
+        let fresh = !self.heights_stale.remove(id);
+        if fresh && known.is_some_and(|h| (h - height).abs() < px(0.5)) {
             return false;
         }
         self.annotation_heights.insert(id.clone(), height);
@@ -863,6 +899,12 @@ pub(crate) struct Dv {
     pub(crate) nav: Rc<Cell<Option<super::review::Nav>>>,
     /// The rows made last.
     rows_window: crate::window::RowWindow,
+    /// The annotations the keyboard is in (an input of a comment being
+    /// written): they stay made wherever the rows made are, as the core
+    /// keeps a list's row that holds the focus.
+    held: Rc<RefCell<HashSet<SharedString>>>,
+    /// The annotations held changed.
+    pub(crate) held_rev: Signal<u64>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
@@ -906,6 +948,8 @@ impl Dv {
             hscroll_x: Rc::default(),
             nav: Rc::default(),
             rows_window: Default::default(),
+            held: Rc::default(),
+            held_rev: signal(0),
             pending_jump: Rc::default(),
         };
         dv.follow_props();
@@ -1010,7 +1054,7 @@ impl Dv {
             let annotations = dv.props.annotations.get();
             {
                 let mut st = dv.st.borrow_mut();
-                st.annotations = annotations;
+                st.set_annotations(annotations);
                 st.place();
             }
             dv.bump();
@@ -1034,6 +1078,30 @@ impl Dv {
         let height = self.viewport.get().height.max(lh * 40.0);
         let visible = st.geometry.range(y, height, 0);
         self.rows_window.rows(visible, st.geometry.rows())
+    }
+
+    /// Whether the keyboard is in annotation `id`.
+    pub(crate) fn annotation_held(&self, id: &SharedString) -> bool {
+        self.held_rev.get();
+        self.held.borrow().contains(id)
+    }
+
+    /// The keyboard came into annotation `id` or left it. It is made while
+    /// it holds the keyboard, as far as the rows made go: when it leaves,
+    /// the annotation goes if the rows made are away from it.
+    pub(crate) fn hold_annotation(&self, id: &SharedString, held: bool) {
+        let changed = {
+            let mut ids = self.held.borrow_mut();
+            if held {
+                ids.insert(id.clone())
+            } else {
+                ids.remove(id)
+            }
+        };
+        // One that came in is made already: only one that left can go.
+        if changed && !held {
+            self.held_rev.update(|r| *r += 1);
+        }
     }
 
     // The ref.
@@ -1103,14 +1171,7 @@ impl Dv {
 
     /// Scrolls hunk `index` to the top, with an animation or at once.
     fn scroll_to_hunk(&self, index: usize, animated: bool) {
-        let y = {
-            let st = self.st.borrow();
-            let Some(row) = layout::hunk_row(&st.rows, index) else {
-                return;
-            };
-            st.geometry.top(row)
-        };
-        self.scroll_to_y(y, Some(index), animated);
+        self.scroll_to_target(Target::Hunk(index), animated);
     }
 
     pub(crate) fn revert_hunk(&self, index: usize) {
@@ -1253,18 +1314,10 @@ impl Dv {
     /// Scrolls file `path`'s header to the top, with an animation or at
     /// once.
     fn scroll_to_file_top(&self, path: &str, animated: bool) {
-        let y = {
-            let st = self.st.borrow();
-            let Some(row) = st
-                .files
-                .index(path)
-                .and_then(|index| files::file_row(&st.rows, index))
-            else {
-                return;
-            };
-            st.geometry.top(row)
-        };
-        self.scroll_to_y(y, None, animated);
+        let index = self.st.borrow().files.index(path);
+        if let Some(index) = index {
+            self.scroll_to_target(Target::File(index), animated);
+        }
     }
 
     /// Keeps `jump` for the first layout while the view has none: the ref
@@ -1558,6 +1611,54 @@ mod tests {
     }
 
     #[test]
+    fn the_estimate_forgets_the_heights_of_annotations_that_are_gone() {
+        let mut st = annotated(3000, 75);
+        let ids: Vec<_> = st.annotations.iter().map(|a| a.id.clone()).collect();
+        st.annotation_height(&ids[0], px(20.0));
+        st.annotation_height(&ids[1], px(100.0));
+        assert_eq!(st.annotation_estimate(), px(60.0));
+        // The second is resolved: only the first is left to estimate by.
+        let kept: Vec<_> = st
+            .annotations
+            .iter()
+            .filter(|a| a.id != ids[1])
+            .cloned()
+            .collect();
+        st.set_annotations(kept);
+        assert_eq!(st.annotation_heights.len(), 1);
+        assert_eq!(st.annotation_estimate(), px(20.0));
+        // All gone: nothing to estimate by.
+        st.set_annotations(Vec::new());
+        assert!(st.annotation_heights.is_empty());
+        assert_eq!(st.annotation_estimate(), Points::ZERO);
+    }
+
+    #[test]
+    fn a_new_width_starts_the_estimate_again() {
+        let mut st = annotated(3000, 75);
+        let ids: Vec<_> = st.annotations.iter().map(|a| a.id.clone()).collect();
+        st.annotation_height(&ids[0], px(20.0));
+        st.annotation_height(&ids[1], px(40.0));
+        st.place();
+        st.widths_changed();
+        // Until one measures at the new width, the old heights are all
+        // there is.
+        assert_eq!(st.annotation_estimate(), px(30.0));
+        // The same height at the new width is a report: it takes the mean.
+        assert!(st.annotation_height(&ids[0], px(20.0)));
+        assert_eq!(st.annotation_estimate(), px(20.0));
+        // The old width's height still places its own annotation's row.
+        assert!(st.place_reported());
+        assert_eq!(
+            st.geometry.height(),
+            px(30_000.0 + 20.0 + 40.0 + 38.0 * 20.0)
+        );
+        // Measured again at the new width, it counts.
+        st.annotation_height(&ids[1], px(60.0));
+        assert_eq!(st.annotation_estimate(), px(40.0));
+    }
+
+    #[test]
     fn numbers_follow_a_patch() {
         let side = Side::new("a\nb\nc\n".to_string(), vec![(0, 10), (2, 40)]);
         assert_eq!(side.number(0), 10);
@@ -1626,6 +1727,9 @@ mod tests {
             annotations: Vec::new(),
             placed: Vec::new(),
             annotation_heights: HashMap::new(),
+            heights_stale: HashSet::new(),
+            heights_pending: false,
+            places: 0,
             files: Files::default(),
             ignore_whitespace: false,
             action_rows: false,
