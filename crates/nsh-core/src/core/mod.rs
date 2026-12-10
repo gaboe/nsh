@@ -14065,8 +14065,9 @@ impl<M: TextEngine> Core<M> {
                     );
                     break 'text;
                 }
-                // Its lines are reported only when they were typeset again: a
-                // layout kept from before was reported when it was made.
+                // Its lines are reported when they are new to this text: a
+                // layout kept from before was reported when it was made, and a
+                // layout shared with another text is new to this one.
                 let (text_layout, typeset_again) = match &cx.laid_out {
                     Some(l) if l.content == content => break 'text,
                     // Only moved (padding, vertical alignment): the same layout.
@@ -14075,11 +14076,33 @@ impl<M: TextEngine> Core<M> {
                     // a window's resize does to most text, typeset for nothing.
                     Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                     _ => {
-                        let prepared = cx.prepared.get_or_insert_with(|| {
-                            engine.prepare_with(&cx.text, &cx.alignments, &cx.options)
-                        });
-                        let layout =
-                            engine.layout(prepared, Size::new(typeset(size.width), size.height));
+                        // Plain text whose colors the platform draws from the
+                        // text: a box another text of the same content laid
+                        // out before shows the same layout, so it is not typeset
+                        // again. Attachments, spacers and `text-pretty` are
+                        // laid out per text, and a live resize shares nothing.
+                        let box_size = Size::new(typeset(size.width), size.height);
+                        let shareable = engine.draws_colors_from_text()
+                            && cx.pretty.is_none()
+                            && cx.spacers.is_empty()
+                            && cx.text.attachments.is_empty()
+                            && cache.resizing.is_none();
+                        let shared = shareable
+                            .then(|| cache.laid_out(cx.layout_hash, box_size))
+                            .flatten();
+                        let layout = match shared {
+                            Some(layout) => layout,
+                            None => {
+                                let prepared = cx.prepared.get_or_insert_with(|| {
+                                    engine.prepare_with(&cx.text, &cx.alignments, &cx.options)
+                                });
+                                let layout = engine.layout(prepared, box_size);
+                                if shareable {
+                                    cache.insert_laid(cx.layout_hash, box_size, layout.clone());
+                                }
+                                layout
+                            }
+                        };
                         (layout, true)
                     }
                 };
