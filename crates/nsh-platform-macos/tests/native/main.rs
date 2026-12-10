@@ -85,6 +85,8 @@ mod input_baseline;
 #[cfg(target_os = "macos")]
 mod input_clip;
 #[cfg(target_os = "macos")]
+mod input_corrections;
+#[cfg(target_os = "macos")]
 mod input_focus;
 #[cfg(target_os = "macos")]
 mod input_hidden;
@@ -473,6 +475,8 @@ fn main() {
                 input_smoothing::run();
             } else if std::env::var_os("NSH_INPUT_SPELLING_CHECK_ONLY").is_some() {
                 input_spelling::run();
+            } else if std::env::var_os("NSH_INPUT_CORRECTIONS_CHECK_ONLY").is_some() {
+                input_corrections::run();
             } else if std::env::var_os("NSH_REMOVED_FOCUS_CHECK_ONLY").is_some() {
                 removed_focus::run();
             } else if std::env::var_os("NSH_BLUR_FOCUS_CHECK_ONLY").is_some() {
@@ -737,6 +741,7 @@ fn main() {
                 input_restyle::run();
                 input_smoothing::run();
                 input_spelling::run();
+                input_corrections::run();
                 input_press::run();
                 scroll_thumb_press::run();
                 scroll_thumb_cursor::run();

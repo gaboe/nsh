@@ -87,9 +87,9 @@ use objc2_app_kit::{
     NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard, NSResponder, NSScrollElasticity,
     NSScrollView, NSSecureTextField, NSSecureTextFieldCell, NSSpellChecker, NSText,
     NSTextAlignment, NSTextDelegate, NSTextElement, NSTextElementProvider, NSTextField,
-    NSTextFieldCell, NSTextFieldDelegate, NSTextInputClient, NSTextLayoutFragment,
-    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextStorage,
-    NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate,
+    NSTextFieldCell, NSTextFieldDelegate, NSTextInputClient, NSTextInputTraitType,
+    NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation,
+    NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate,
     NSUnderlineColorAttributeName, NSUnderlineStyleAttributeName, NSValidatedUserInterfaceItem,
     NSView, NSWritingDirection,
 };
@@ -3425,6 +3425,12 @@ impl SpellingSwitches {
 
     fn apply(self, text: &NSTextView) {
         text.setContinuousSpellCheckingEnabled(self.spelling);
+        self.apply_corrections(text);
+    }
+
+    /// Everything but the spelling, which a single-line field's editor
+    /// decides by itself (`apply_field_spelling`).
+    fn apply_corrections(self, text: &NSTextView) {
         text.setAutomaticSpellingCorrectionEnabled(self.correction);
         text.setAutomaticQuoteSubstitutionEnabled(self.quotes);
         text.setAutomaticDashSubstitutionEnabled(self.dashes);
@@ -4362,6 +4368,10 @@ impl InputState {
                 .caret_color
                 .map_or_else(|| self.text_color(), ns_color)
         };
+        // The field editor is shared by every field of the window and
+        // keeps what the last field set, so each focus sets it again.
+        SpellingSwitches::from_config(&config).apply_corrections(&view);
+        apply_suggestions(&view, &config);
         view.setInsertionPointColor(Some(&caret));
         let selection =
             config
@@ -4954,6 +4964,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
             text.setEditable(config.editable);
             text.setSelectable(true);
             SpellingSwitches::from_config(config).apply(text);
+            apply_suggestions(text, config);
             apply_paragraph(text, storage, &style);
             apply_kern(text, Some(storage), input_kern(&config.style));
             let applied = apply_text_locale(text, Some(storage), config.locale);
@@ -5187,6 +5198,23 @@ fn input_kern(style: &nsh_core::ResolvedTextStyle) -> Option<Points> {
 
 fn kern(spacing: Option<Points>) -> Option<Retained<NSNumber>> {
     spacing.map(|spacing| NSNumber::new_f64(spacing.0 as f64))
+}
+
+/// What the system suggests while the user types: grammar, text completion
+/// and inline predictions. Off with `autoCorrect: false` and in a password
+/// shown as plain text; on, the user's settings (Keyboard › Text Input) decide.
+fn apply_suggestions(text: &NSTextView, config: &InputConfig) {
+    let correct = config.auto_correct && !config.visible_password();
+    text.setGrammarCheckingEnabled(correct);
+    text.setAutomaticTextCompletionEnabled(
+        correct && NSSpellChecker::isAutomaticTextCompletionEnabled(),
+    );
+    // The inline grey suggestion after the caret (macOS 14 and later).
+    text.setInlinePredictionType(if correct {
+        NSTextInputTraitType::Default
+    } else {
+        NSTextInputTraitType::No
+    });
 }
 
 /// Applies the input's letter spacing to a text view's typing attributes and,
