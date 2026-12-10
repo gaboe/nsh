@@ -1222,6 +1222,12 @@ static POOL: Pool = Pool::new();
 /// At most this many surfaces of one size are kept to be reused.
 const POOL_PER_SIZE: usize = 64;
 
+/// A free surface up to this many times as tall as the one asked for is
+/// painted into rather than a new one made: a ticking page's atlas is a
+/// step taller or shorter than the last tick's, whose atlas is still shown,
+/// and a new surface's memory faults its pages in again.
+const REUSE_TALLER: usize = 2;
+
 /// At most this many bytes of surfaces are kept to be reused; past it, the
 /// least recently used free ones are let go.
 const POOL_BYTES: usize = 64 << 20;
@@ -1392,8 +1398,9 @@ impl Pool {
         again
     }
 
-    /// A surface of `w` × `h` pixels to paint into: a free pooled one, or a
-    /// new one, kept to be reused once nothing shows it.
+    /// A surface of `w` × `h` pixels to paint into: a free pooled one of
+    /// that width and up to [`REUSE_TALLER`] times as tall ([`PoolState::reuse`]),
+    /// or a new one, kept to be reused once nothing shows it.
     ///
     /// The pool is locked only to look a surface up and to keep a new one:
     /// making an IOSurface is a call into the kernel, and a batch's paint
@@ -1406,16 +1413,9 @@ impl Pool {
         };
         pool.clock += 1;
         let clock = pool.clock;
-        if let Some(pooled) = pool
-            .sizes
-            .get_mut(&(w, h))
-            .and_then(|list| list.iter_mut().find(|p| p.free()))
-            && pooled.keep()
-        {
-            pooled.used = clock;
-            pooled.free_since = None;
+        if let Some(surface) = pool.reuse(w, h, clock) {
             self.dirty.store(true, Ordering::SeqCst);
-            return Some(pooled.surface.clone());
+            return Some(surface);
         }
         drop(pool);
         let surface = surface(w, h)?;
@@ -1450,6 +1450,39 @@ impl Pool {
 }
 
 impl PoolState {
+    /// The smallest free surface `w` pixels wide and between `h` and
+    /// [`REUSE_TALLER`] times `h` tall, made non-volatile and marked used
+    /// at `clock`. A picture is the surface's top left, shown through
+    /// `contentsRect`, so a taller surface paints as a fitting one does.
+    fn reuse(&mut self, w: usize, h: usize, clock: u64) -> Option<CFRetained<IOSurfaceRef>> {
+        let most = h.saturating_mul(REUSE_TALLER);
+        let mut from = h;
+        // A pool keeps few sizes: each height tried is one pass over them,
+        // and nothing is allocated.
+        while let Some(tall) = self
+            .sizes
+            .keys()
+            .filter(|&&(kw, kh)| kw == w && (from..=most).contains(&kh))
+            .map(|&(_, kh)| kh)
+            .min()
+        {
+            if let Some(pooled) = self
+                .sizes
+                .get_mut(&(w, tall))
+                .and_then(|list| list.iter_mut().find(|p| p.free()))
+            {
+                if !pooled.keep() {
+                    return None;
+                }
+                pooled.used = clock;
+                pooled.free_since = None;
+                return Some(pooled.surface.clone());
+            }
+            from = tall + 1;
+        }
+        None
+    }
+
     /// Takes out the least recently used free surfaces until the pool is
     /// within [`POOL_BYTES`] (or none is free), for the caller to let go
     /// once the pool is unlocked.
@@ -1586,7 +1619,8 @@ mod tests {
 
     use super::{
         super::CoreTextEngine, ATLAS_GAP, ATLAS_STEP, MOVE_AGE, POOL, Place, Pool, QUIET, RETRIES,
-        Raster, Rasters, SURFACE_STEP_X, State, now, prerender, purgeable, stepped, surface_key,
+        REUSE_TALLER, Raster, Rasters, SURFACE_STEP_X, State, now, prerender, purgeable, stepped,
+        surface_key,
     };
 
     /// What the probe layer paints.
@@ -1777,9 +1811,12 @@ mod tests {
             w <= (points.width * scale).ceil() as usize
                 && h <= (points.height * scale).ceil() as usize
         );
-        assert_eq!(
-            (raster.surface.width(), raster.surface.height()),
-            (stepped(w, SURFACE_STEP_X), stepped(h, ATLAS_STEP))
+        // A pooled surface up to twice as tall may have been freed by a test
+        // running at the same time.
+        assert_eq!(raster.surface.width(), stepped(w, SURFACE_STEP_X));
+        assert!(
+            (stepped(h, ATLAS_STEP)..=stepped(h, ATLAS_STEP) * REUSE_TALLER)
+                .contains(&raster.surface.height())
         );
 
         let (text, layout, content) = (text.clone(), layout.clone(), *content);
@@ -1862,6 +1899,71 @@ mod tests {
         let resized = raster.place.expect("smaller than its stepped surface");
         assert_eq!(resized, (0, 0, 603, 431));
         assert_clear_gaps(&raster.surface, &[resized]);
+    }
+
+    /// A text alone in its batch whose view is a step shorter than the last
+    /// batch's, which is no longer shown, paints into that batch's taller
+    /// surface rather than a new one; what the surface showed is cleared
+    /// around the new picture.
+    #[test]
+    fn a_shorter_text_paints_into_the_taller_surface_of_the_batch_before() {
+        let engine = CoreTextEngine::default();
+        let mut text = AttributedText {
+            align: nsh_core::TextAlign::Right,
+            ..Default::default()
+        };
+        text.push(
+            "Right-aligned paragraph",
+            ResolvedTextStyle {
+                font_size: Points(15.0),
+                line_height: Points(20.0),
+                ..ResolvedTextStyle::default()
+            },
+        );
+        let text = Arc::new(text);
+        let prepared = engine.prepare(&text);
+        let size = engine.measure(&prepared, Some(Points(700.0)));
+        let layout = engine.layout(&prepared, size);
+        let item = MountItem::Text {
+            id: 3_100,
+            text: text.clone(),
+            layout: layout.clone(),
+            content: Bounds::new(Point::default(), size),
+        };
+        let scale: CGFloat = 1.0;
+        let batch = |height: f32| MountBatch {
+            items: vec![
+                MountItem::Frame {
+                    id: 3_100,
+                    // A width no other test's text has (surfaces of 768), so
+                    // the shared pool's are this test's.
+                    frame: Bounds::new(Point::default(), Size::new(Points(700.0), Points(height))),
+                },
+                item.clone(),
+            ],
+        };
+        let raster = prerender(&batch(431.0), scale, &mut State::default())
+            .take(3_100, &text, &layout)
+            .expect("a raster");
+        let first: *const IOSurfaceRef = &*raster.surface;
+        assert_eq!(
+            (raster.surface.width(), raster.surface.height()),
+            (768, 448)
+        );
+        drop(raster);
+        with_kept(&POOL, first, |surface| fill_surface(surface, 0xff));
+
+        // 400 pixels need 416 rows, which the 448 of the first surface cover.
+        let raster = prerender(&batch(400.0), scale, &mut State::default())
+            .take(3_100, &text, &layout)
+            .expect("a raster");
+        assert!(
+            std::ptr::eq(&*raster.surface, first),
+            "the taller pooled surface is painted"
+        );
+        let place = raster.place.expect("smaller than its surface");
+        assert_eq!(place, (0, 0, 700, 400));
+        assert_clear_gaps(&raster.surface, &[place]);
     }
 
     /// A batch's small texts share one atlas, each in a place of its own
@@ -2179,10 +2281,8 @@ mod tests {
         let mut atlas = None;
         for raster in first.0.values() {
             assert_eq!(raster.surface.width(), 1024);
-            assert_eq!(
-                raster.surface.height(),
-                224usize.div_ceil(ATLAS_STEP) * ATLAS_STEP
-            );
+            let step = 224usize.div_ceil(ATLAS_STEP) * ATLAS_STEP;
+            assert!((step..=step * REUSE_TALLER).contains(&raster.surface.height()));
             let ptr = &*raster.surface as *const IOSurfaceRef;
             if let Some(atlas) = atlas {
                 assert_eq!(atlas, ptr, "one atlas");
@@ -2704,6 +2804,45 @@ mod tests {
         // Another size never gets it.
         let other = POOL.take(w + 1, h).unwrap();
         assert!(!std::ptr::eq(&*other, ptr));
+    }
+
+    #[test]
+    fn a_taller_free_surface_of_the_same_width_is_painted_again() {
+        use std::sync::atomic::Ordering;
+        let pool = Pool::new();
+        let small = pool.take(48, 96).unwrap();
+        let big = pool.take(48, 192).unwrap();
+        let other = pool.take(64, 96).unwrap();
+        let small_ptr: *const IOSurfaceRef = &*small;
+        let big_ptr: *const IOSurfaceRef = &*big;
+        let other_ptr: *const IOSurfaceRef = &*other;
+        drop((small, big, other));
+        let made = || pool.made.load(Ordering::Relaxed);
+        assert_eq!(made(), 3);
+
+        // The smallest that is at least as tall, not the first made.
+        let reused = pool.take(48, 64).unwrap();
+        assert!(std::ptr::eq(&*reused, small_ptr));
+        assert_eq!((reused.width(), reused.height()), (48, 96));
+        assert_eq!(made(), 3);
+        // Held now, and the other is more than twice as tall: a new one.
+        let new = pool.take(48, 64).unwrap();
+        assert!(!std::ptr::eq(&*new, small_ptr) && !std::ptr::eq(&*new, big_ptr));
+        assert_eq!((new.width(), new.height()), (48, 64));
+        assert_eq!(made(), 4);
+        // Exactly twice as tall fits.
+        let twice = pool.take(48, 96).unwrap();
+        assert!(std::ptr::eq(&*twice, big_ptr));
+        let edge = pool.take(64, 48).unwrap();
+        assert!(std::ptr::eq(&*edge, other_ptr));
+        assert_eq!(made(), 4);
+        // One pixel past twice, or another width, does not.
+        drop(edge);
+        let past = pool.take(64, 47).unwrap();
+        assert!(!std::ptr::eq(&*past, other_ptr));
+        let wider = pool.take(65, 96).unwrap();
+        assert!(!std::ptr::eq(&*wider, other_ptr));
+        assert_eq!(made(), 6);
     }
 
     /// The purgeability `surface` has.
