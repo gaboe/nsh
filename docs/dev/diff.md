@@ -118,8 +118,12 @@ show agree. Annotations (`annotations`, drawn by `renderAnnotation`) render only
 and a reach around them, as the rows are: `view.rs` `annotations`), as a thread-heavy review has far more of them than
 a screen shows. Each reports its height from its layout; the rows are placed once for all the heights of a layout
 pass (`State::annotation_height`, then `State::place_reported` after the render), not once for each. An annotation
-that has not shown yet takes the mean height of those that did (`State::annotation_estimate`), so the rows below it
-are about where they will be, and a split row's annotations stack on their side, the row taking the taller stack.
+that has not shown yet takes the mean height of those that did at the view's width (`State::annotation_estimate`;
+a new width and the annotations that are gone start it again), so the rows below it are about where they will be, and a
+split row's annotations stack on their side, the row taking the taller stack. The estimate is wrong by the difference to
+the real height, and the rows move when the annotation shows: the view then aims at its target again (the change, file
+or end it scrolled to, `Dv::rows_moved`), or else keeps the row at its top where it was. An annotation the keyboard is
+in (a comment being written) stays made wherever the rows made are.
 
 Revisions: `rev` (texts, rows, font, layout options, wrapping), `hl_rev` (highlighting progressed) and `geo` (rows
 moved: an annotation's height).

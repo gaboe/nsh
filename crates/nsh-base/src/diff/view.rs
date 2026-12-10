@@ -870,8 +870,10 @@ fn annotations(dv: Dv, rows: Memo<Vec<usize>>) -> impl IntoElement {
             st.annotations
                 .iter()
                 .zip(&st.placed)
-                .filter(|(_, placed)| {
-                    placed.is_some_and(|(row, _)| rows.binary_search(&row).is_ok())
+                .filter(|(annotation, placed)| {
+                    placed.is_some_and(|(row, _)| {
+                        rows.binary_search(&row).is_ok() || dv.annotation_held(&annotation.id)
+                    })
                 })
                 .map(|(annotation, _)| (annotation.clone(), split))
                 .collect::<Vec<_>>()
@@ -884,7 +886,14 @@ fn annotations(dv: Dv, rows: Memo<Vec<usize>>) -> impl IntoElement {
             let (annotation, split) = item.get_untracked();
             let (top, laid_out) = (dv.clone(), dv.clone());
             let (id_top, id_layout) = (annotation.id.clone(), annotation.id.clone());
+            // The keyboard in it (a comment being written) keeps it made.
+            let held = element_ref();
+            let (into, out) = (dv.clone(), dv.clone());
+            let (id_in, id_out) = (annotation.id.clone(), annotation.id.clone());
+            held.on_focus_in(move || into.hold_annotation(&id_in, true));
+            held.on_focus_out(move || out.hold_annotation(&id_out, false));
             let mut el = view()
+                .element_ref(&held)
                 .absolute()
                 .top(move || Length::from(top.annotation_top(&id_top).unwrap_or_default()))
                 .on_layout(move |b: &Bounds<Points>| {
