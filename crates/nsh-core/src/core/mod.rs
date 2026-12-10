@@ -16527,7 +16527,10 @@ fn measure_text<M: TextEngine>(
                 cache.typeset += started.elapsed();
             }
             cache.insert(cx.layout_hash, typed, size);
-            if greedy && size.width.0 <= measured {
+            // A one-line text measured with no width is not cut, so every
+            // wider box shows its whole line at the same size.
+            let whole_line = max_width.is_none() && cx.text.max_lines == 1;
+            if (greedy || whole_line) && size.width.0 <= measured {
                 cx.same_lines = Some(SameLines {
                     narrowest: size.width.0,
                     widest: measured,
