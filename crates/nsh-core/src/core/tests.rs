@@ -60830,6 +60830,64 @@ fn only_the_same_lines_at_the_left_keep_their_layout() {
     assert!(!check(text(TextAlign::Auto, None, arabic), 90.0, 32.0));
 }
 
+/// A one-line text measured with no width shows its whole line at every
+/// wider width: it measures once, and a narrower width measures again.
+#[test]
+fn a_one_line_text_measures_once_at_every_wider_width() {
+    let engine = WordsEngine::default();
+    let mut cache = MeasureCache::default();
+    let mut cx = words_context("the quick brown fox jumps", 1);
+    let whole = measure_text(&engine, &mut cache, &mut cx, None);
+    assert_eq!(engine.measures.get(), 1);
+    for width in [whole.width.0, whole.width.0 + 1.0, 500.0] {
+        let size = measure_text(&engine, &mut cache, &mut cx, Some(width));
+        assert_eq!(
+            (size.width.0, size.height.0),
+            (whole.width.0, whole.height.0),
+            "{width}"
+        );
+    }
+    assert_eq!(engine.measures.get(), 1, "wider widths need no measure");
+    measure_text(&engine, &mut cache, &mut cx, Some(whole.width.0 - 8.0));
+    assert!(engine.measures.get() > 1, "a narrower width measures again");
+}
+
+/// A text that may take two lines still measures again at a wider width.
+#[test]
+fn a_text_with_two_lines_measures_again_at_a_wider_width() {
+    let engine = WordsEngine::default();
+    let mut cache = MeasureCache::default();
+    let mut cx = words_context("the quick brown fox jumps", 2);
+    measure_text(&engine, &mut cache, &mut cx, None);
+    let before = engine.measures.get();
+    measure_text(&engine, &mut cache, &mut cx, Some(500.0));
+    assert!(engine.measures.get() > before);
+}
+
+/// A one-line text keeps its laid layout at a wider box only when it starts
+/// at the left: the same line, the same height.
+#[test]
+fn a_one_line_text_keeps_its_layout_at_a_wider_left_aligned_box() {
+    let engine = WordsEngine::default();
+    let mut cache = MeasureCache::default();
+    for (align, kept) in [(TextAlign::Left, true), (TextAlign::Center, false)] {
+        let mut cx = TextContext::<String>::new(Arc::new(AttributedText {
+            text: "aaaaaaaaaa bbbbbbbbbb".into(),
+            max_lines: 1,
+            align,
+            ..AttributedText::default()
+        }));
+        let whole = measure_text(&engine, &mut cache, &mut cx, None);
+        let laid = LaidText {
+            content: rect(0.0, 0.0, whole.width.0, whole.height.0),
+            layout: TextLayout(Arc::new(())),
+            text: cx.text.clone(),
+        };
+        let wider = size_pt(whole.width.0 + 40.0, whole.height.0);
+        assert_eq!(keeps_lines(&cx, &laid, wider), kept, "{align:?}");
+    }
+}
+
 /// During a burst of resizes, text far below the screen keeps its height and
 /// catches up when the burst ends; text near the screen follows every width.
 #[test]
