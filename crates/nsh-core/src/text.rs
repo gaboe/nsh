@@ -2309,6 +2309,12 @@ impl ApproxLayout {
 pub(crate) struct MeasureCache {
     current: FxHashMap<(u64, u32), Size<Points>>,
     previous: FxHashMap<(u64, u32), Size<Points>>,
+    /// Final layouts of plain text by content, in two generations like the
+    /// sizes: a text with the same layout hash laid out in a box of the same
+    /// size shows the same layout ([`MeasureCache::laid_out`]). Keyed by the
+    /// hash alone, as sizes are.
+    laid: FxHashMap<(u64, u32, u32), TextLayout>,
+    laid_previous: FxHashMap<(u64, u32, u32), TextLayout>,
     pixel_ratio: f32,
     cell: Option<Size<Points>>,
     /// The commit of a burst of resizes under way (`Core::set_resizing`):
@@ -2340,6 +2346,8 @@ impl Default for MeasureCache {
         Self {
             current: FxHashMap::default(),
             previous: FxHashMap::default(),
+            laid: FxHashMap::default(),
+            laid_previous: FxHashMap::default(),
             pixel_ratio: 1.0,
             cell: None,
             resizing: None,
@@ -2358,6 +2366,9 @@ impl MeasureCache {
     /// The most line heights [`MeasureCache::learn_line`] keeps; a text in
     /// another style is estimated as before.
     const LINES: usize = 32;
+    /// The most final layouts per generation ([`MeasureCache::laid_out`]):
+    /// a layout holds its lines, so fewer than sizes are kept.
+    const LAYOUTS: usize = 256;
     /// Retained capacity ceiling for [`Self::prepared_layouts`] between
     /// commits so a large initial mount does not keep a large scratch buffer.
     pub(crate) const PREPARED_SCRATCH_CAP: usize = 256;
@@ -2428,6 +2439,8 @@ impl MeasureCache {
     pub(crate) fn clear(&mut self) {
         self.current.clear();
         self.previous.clear();
+        self.laid.clear();
+        self.laid_previous.clear();
         self.lines.clear();
     }
 
@@ -2492,6 +2505,36 @@ impl MeasureCache {
             self.current.reserve(Self::GENERATION);
         }
         self.current.insert(key, size);
+    }
+
+    /// The final layout kept for a text with `layout_hash` in a box of
+    /// `size`, when one is cached.
+    pub(crate) fn laid_out(&mut self, layout_hash: u64, size: Size<Points>) -> Option<TextLayout> {
+        let key = Self::laid_key(layout_hash, size);
+        if let Some(layout) = self.laid.get(&key) {
+            return Some(layout.clone());
+        }
+        let layout = self.laid_previous.remove(&key)?;
+        self.insert_laid_key(key, layout.clone());
+        Some(layout)
+    }
+
+    /// Keeps `layout`, the final layout of a text with `layout_hash` in a
+    /// box of `size` ([`MeasureCache::laid_out`]).
+    pub(crate) fn insert_laid(&mut self, layout_hash: u64, size: Size<Points>, layout: TextLayout) {
+        self.insert_laid_key(Self::laid_key(layout_hash, size), layout);
+    }
+
+    fn laid_key(layout_hash: u64, size: Size<Points>) -> (u64, u32, u32) {
+        (layout_hash, size.width.0.to_bits(), size.height.0.to_bits())
+    }
+
+    fn insert_laid_key(&mut self, key: (u64, u32, u32), layout: TextLayout) {
+        if self.laid.len() >= Self::LAYOUTS {
+            self.laid_previous = std::mem::take(&mut self.laid);
+            self.laid.reserve(Self::LAYOUTS);
+        }
+        self.laid.insert(key, layout);
     }
 
     #[cfg(test)]
