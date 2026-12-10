@@ -165,7 +165,7 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
                         .child(separators(dv.clone(), rows))
                         .child(super::files::headers(dv.clone(), rows))
                         .child(hunk_actions(dv.clone(), rows))
-                        .child(annotations(dv.clone()))
+                        .child(annotations(dv.clone(), rows))
                         .child(add_controls(dv.clone())),
                 )
                 .child(
@@ -864,8 +864,10 @@ fn hunk_actions(dv: Dv, rows: Memo<Vec<usize>>) -> impl IntoElement {
 }
 
 /// The app's annotations whose lines show, under their lines across their
-/// side (split) or the view, as tall as they lay out.
-fn annotations(dv: Dv) -> impl IntoElement {
+/// side (split) or the view, as tall as they lay out. Only those under the
+/// rows made (`rows`: the ones in view and a reach around them) are made:
+/// the others wait, as tall as the ones that showed (`State::place`).
+fn annotations(dv: Dv, rows: Memo<Vec<usize>>) -> impl IntoElement {
     let props = dv.props;
     let list = {
         let dv = dv.clone();
@@ -875,11 +877,14 @@ fn annotations(dv: Dv) -> impl IntoElement {
                 return Vec::new();
             }
             let split = props.layout.get() == DiffLayout::Split;
+            let rows = rows.get();
             let st = dv.st.borrow();
             st.annotations
                 .iter()
                 .zip(&st.placed)
-                .filter(|(_, placed)| placed.is_some())
+                .filter(|(_, placed)| {
+                    placed.is_some_and(|(row, _)| rows.binary_search(&row).is_ok())
+                })
                 .map(|(annotation, _)| (annotation.clone(), split))
                 .collect::<Vec<_>>()
         })

@@ -470,18 +470,24 @@ impl Dv {
         self.rev.update(|r| *r += 1);
     }
 
-    /// Annotation `id` laid out `height` tall: the rows below it move.
+    /// Annotation `id` laid out `height` tall: the rows below it move, once
+    /// every annotation of the layout pass has said how tall it is (each
+    /// would place the rows again, all of them).
     pub(crate) fn annotation_laid_out(&self, id: &SharedString, height: Points) {
-        {
-            let mut st = self.st.borrow_mut();
-            let known = st.annotation_heights.get(id).copied();
-            if known.is_some_and(|h| (h - height).abs() < px(0.5)) {
+        if !self.st.borrow_mut().annotation_height(id, height) {
+            return;
+        }
+        let dv = self.clone();
+        nsh_core::element::after_render(move || {
+            // The view can be taken down in the same update.
+            if dv.geo.try_get().is_none() {
                 return;
             }
-            st.annotation_heights.insert(id.clone(), height);
-            st.place();
-        }
-        self.geo.update(|g| *g += 1);
+            let placed = dv.st.borrow_mut().place_reported();
+            if placed {
+                dv.geo.update(|g| *g += 1);
+            }
+        });
     }
 
     /// The top of annotation `id`, `None` while it does not show.
