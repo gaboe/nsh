@@ -2626,3 +2626,148 @@ fn a_switch_between_long_files_keeps_the_rows_made() {
     assert_eq!(first, (0, 0), "the first commit makes and destroys no view");
     assert_eq!(frame, (0, 0), "the next frame makes none again");
 }
+
+/// The batch of the commit after the next frame, with the number of its
+/// `Frame` items that move a view it did not create.
+fn frame_batch_moves(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &mut Screen,
+) -> (usize, usize) {
+    pump_screen(core, screen);
+    core.run_component_tasks();
+    pump_screen(core, screen);
+    core.run_frame(Instant::now());
+    core.run_component_tasks();
+    let Some(batch) = core.commit() else {
+        return (0, 0);
+    };
+    let created: std::collections::HashSet<_> = batch
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            MountItem::Create { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let moved = batch
+        .items
+        .iter()
+        .filter(|i| matches!(i, MountItem::Frame { id, .. } if !created.contains(id)))
+        .count();
+    screen.apply(&batch);
+    pump_screen(core, screen);
+    (created.len(), moved)
+}
+
+/// The reach follows the first frame without touching the rows made: the
+/// commit after it creates views and moves only a few it did not create
+/// (the content's and the scroll's), where the rows made again would each
+/// be moved.
+#[test]
+fn the_reach_commit_does_not_make_the_rows_in_view_again() {
+    BENCH_MODE.set(BenchMode::Open);
+    let mut core =
+        nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
+    core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+    let mut screen = Screen::default();
+    let first = core.commit().expect("the first frame");
+    screen.apply(&first);
+    let host = first
+        .items
+        .iter()
+        .find_map(|i| match i {
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child,
+                ..
+            } => Some(*child),
+            _ => None,
+        })
+        .expect("the root's host");
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    assert!(core.component_event(
+        host,
+        nsh_core::EventKind::Press,
+        &nsh_core::EventPayload::None
+    ));
+    let (created, moved) = frame_batch_moves(&mut core, &mut screen);
+    assert!(created > 100, "the frame makes the reach: {created} views");
+    assert!(moved <= 4, "the frame moves {moved} views made before it");
+}
+
+/// A shorter file after a deep scroll in a long one: the next frame makes
+/// the rows above the ones in view, as a view not opened this way would.
+#[test]
+fn a_switch_to_a_shorter_file_keeps_the_reach_above_its_rows_in_view() {
+    let (mut core, mut screen) = start_switch([bench_patch(30), bench_patch(1)]);
+    press_on(&mut core, &screen, "id:scroll");
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    press_on(&mut core, &screen, "id:switch");
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    // A view not opened this way makes line 83 and up; an opening that
+    // forgot the rows made before it makes 91 and up.
+    assert!(
+        has_line(&screen, &bench_line(0, 83)),
+        "the rows a scroll up reaches are made"
+    );
+}
+
+/// A window taller than the 40 lines a view not measured yet assumes: its
+/// first commit makes what it knew, the next the rows in view the
+/// measure shows, the reach only after the frame.
+#[test]
+fn a_taller_window_makes_its_rows_in_view_before_the_frame_and_the_reach_after() {
+    BENCH_MODE.set(BenchMode::Open);
+    let mut core = nsh_core::Core::new(
+        nsh_core::ApproxTextEngine,
+        Size::new(px(1280.0), px(1000.0)),
+    );
+    core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+    let mut screen = Screen::default();
+    let first = core.commit().expect("the first frame");
+    screen.apply(&first);
+    let host = first
+        .items
+        .iter()
+        .find_map(|i| match i {
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child,
+                ..
+            } => Some(*child),
+            _ => None,
+        })
+        .expect("the root's host");
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    assert!(core.component_event(
+        host,
+        nsh_core::EventKind::Press,
+        &nsh_core::EventPayload::None
+    ));
+    pump_screen(&mut core, &mut screen);
+    // 51 rows of 20 points in 1000, and a lead of 8.
+    for k in [0, 30, 50, 56] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} before the frame"
+        );
+    }
+    for k in [75, 95] {
+        assert!(
+            !has_line(&screen, &bench_line(0, k)),
+            "line {k} before the frame"
+        );
+    }
+    next_frame_screen(&mut core, &mut screen);
+    for k in [75, 95] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} after one frame"
+        );
+    }
+}

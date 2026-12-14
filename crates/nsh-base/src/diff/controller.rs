@@ -948,6 +948,9 @@ pub(crate) struct Dv {
     owner: Owner,
     /// The rows changed (texts, layout, expansions).
     pub(crate) rev: Signal<u64>,
+    /// Bumped when a new patch's reach is due: only the rows in view read
+    /// it, so the rows made already are not made again.
+    pub(crate) reach: Signal<u64>,
     /// Highlighting progressed.
     pub(crate) hl_rev: Signal<u64>,
     pub(crate) content_scroll_y: Signal<Points>,
@@ -1015,6 +1018,7 @@ impl Dv {
             cx,
             owner: Owner::current(),
             rev: signal(0),
+            reach: signal(0),
             hl_rev: signal(0),
             content_scroll_y: signal(px(0.0)),
             viewport: signal(Size::default()),
@@ -1058,7 +1062,7 @@ impl Dv {
             next_frame().await;
             dv.first_frame.set(false);
             if dv.reach_moves() {
-                dv.rev.update(|r| *r += 1);
+                dv.reach.update(|r| *r += 1);
             }
         });
     }

@@ -172,6 +172,7 @@ fn line_height(dv: &Dv) -> impl Fn() -> Points + Clone + 'static {
 fn visible_rows(dv: Dv) -> Memo<Vec<usize>> {
     computed(move || {
         dv.rev.get();
+        dv.reach.get();
         dv.visible_rows().collect()
     })
 }
