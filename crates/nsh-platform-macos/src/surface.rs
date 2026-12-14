@@ -1619,6 +1619,9 @@ impl Surface {
         if self.applying.get() {
             return;
         }
+        if crate::ca_stats::on() {
+            crate::ca_stats::tick(self.root.ns());
+        }
         let clock = objc2_quartz_core::CACurrentMediaTime();
         self.last_tick.set(clock);
         let Some(monitor) = self.perf.borrow().clone() else {
@@ -1844,6 +1847,7 @@ pub(crate) fn quiet<R>(f: impl FnOnce() -> R) -> R {
     CATransaction::setDisableActions(true);
     let r = f();
     CATransaction::commit();
+    crate::ca_stats::commit();
     r
 }
 

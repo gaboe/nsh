@@ -45,6 +45,7 @@ use objc2_quartz_core::{
     kCALineCapButt, kCALineCapRound, kCATransitionFade,
 };
 
+use crate::ca_stats::CountedLayer;
 use crate::{
     image::Picture,
     surface::quiet,
@@ -258,7 +259,7 @@ impl Decor {
         let target = match &img.tint {
             Some((_, tint)) => {
                 // SAFETY: clearing the contents.
-                unsafe { layer.setContents(None) };
+                unsafe { layer.counted_set_contents(None) };
                 match tint.mask() {
                     Some(mask) => mask,
                     None => return,
@@ -269,7 +270,7 @@ impl Decor {
         // The mask shares the picture's own store too: no per-view copy.
         let contents = img.contents.as_ref().map(|(d, _)| d.contents_object());
         // SAFETY: a CGImage or IOSurface is a valid `contents` object.
-        unsafe { target.setContents(contents.as_deref()) };
+        unsafe { target.counted_set_contents(contents.as_deref()) };
     }
 
     /// How an image view fits its image.
@@ -318,7 +319,7 @@ impl Decor {
                 fitted.size.height.0 as CGFloat,
             ),
         );
-        picture.setFrame(frame);
+        picture.counted_set_frame(frame);
         // Pixels per point of the decoded image at its natural size.
         let scale = natural.map_or(1.0, |(d, (w, _))| {
             if w > 0.0 {
@@ -330,9 +331,9 @@ impl Decor {
         picture.setContentsScale(scale.max(0.01));
         if let Some((_, tint)) = &img.tint {
             let inner = CGRect::new(CGPoint::new(0.0, 0.0), frame.size);
-            tint.setFrame(inner);
+            tint.counted_set_frame(inner);
             if let Some(mask) = tint.mask() {
-                mask.setFrame(inner);
+                mask.counted_set_frame(inner);
                 mask.setContentsScale(scale.max(0.01));
             }
         }
@@ -350,7 +351,7 @@ impl Decor {
         match (tint, current_tint) {
             (Some(color), Some((current, t))) => {
                 if color != current {
-                    t.setBackgroundColor(cg_color(color).as_deref());
+                    t.counted_set_background_color(cg_color(color).as_deref());
                     if let Some(img) = self.image.as_deref_mut() {
                         img.tint = Some((color, t));
                     }
@@ -358,7 +359,7 @@ impl Decor {
             }
             (Some(color), None) => {
                 let t = CALayer::new();
-                t.setBackgroundColor(cg_color(color).as_deref());
+                t.counted_set_background_color(cg_color(color).as_deref());
                 let mask = CALayer::new();
                 // SAFETY: an immutable Core Animation constant.
                 mask.setContentsGravity(unsafe { kCAGravityResize });
@@ -387,7 +388,7 @@ impl Decor {
     fn set_background(&self, layer: &CALayer, color: Color) {
         match &self.fill {
             Some(fill) => fill.setFillColor(cg_color(color).as_deref()),
-            None => layer.setBackgroundColor(cg_color(color).as_deref()),
+            None => layer.counted_set_background_color(cg_color(color).as_deref()),
         }
     }
 
@@ -488,7 +489,7 @@ impl Decor {
                 f.setZPosition(BEHIND);
                 paint.insertSublayer_atIndex(&f, 0);
                 self.fill = Some(f);
-                layer.setBackgroundColor(None);
+                layer.counted_set_background_color(None);
             }
             (false, Some(f)) => {
                 f.removeFromSuperlayer();
@@ -497,7 +498,7 @@ impl Decor {
             _ => {}
         }
         if let Some(f) = &self.fill {
-            f.setFrame(local);
+            f.counted_set_frame(local);
             f.setPath(Some(&rounded(local, radii)));
         }
 
@@ -524,7 +525,7 @@ impl Decor {
             } else {
                 IN_FRONT
             });
-            st.setFrame(local);
+            st.counted_set_frame(local);
             st.setPath(Some(&rounded(
                 inset(local, (bw / 2.0) as CGFloat),
                 radii.inset(px(bw / 2.0)),
@@ -581,7 +582,7 @@ impl Decor {
         // Image content follows the view's shape.
         self.set_tint(shape.tint.filter(|_| kind == Kind::Image));
         if let Some(image) = self.image.as_deref().and_then(|i| i.image.as_ref()) {
-            image.setFrame(local);
+            image.counted_set_frame(local);
             set_corners(image, r, continuous);
             if shared.is_some() {
                 // SAFETY: clearing the mask.
@@ -606,7 +607,7 @@ impl Decor {
             s.gpu.as_ref().map(|g| g.layer()),
         ];
         for l in fills.into_iter().flatten() {
-            l.setFrame(local);
+            l.counted_set_frame(local);
             set_corners(l, r, continuous);
             if shared.is_some() {
                 // SAFETY: clearing the mask.
@@ -735,7 +736,7 @@ impl Decor {
         let solid = b.style == BorderStyle::Solid;
         for (i, r) in self.ring.iter().enumerate() {
             r.setZPosition(if behind { BORDER_BEHIND } else { IN_FRONT });
-            r.setFrame(local);
+            r.counted_set_frame(local);
             if solid {
                 // The sides of one color share the layer of the first: no
                 // seam where they meet.
@@ -774,7 +775,7 @@ impl Decor {
                 )
             };
             let mask = CAShapeLayer::new();
-            mask.setFrame(local);
+            mask.counted_set_frame(local);
             mask.setPath(Some(&path));
             // SAFETY: a fresh mask layer owned by the ring layer.
             unsafe { r.setMask(Some(&mask)) };
@@ -1003,7 +1004,7 @@ impl BoxPaint {
     /// Sets what changed from `old` on `layer`.
     pub(crate) fn write(self, old: BoxPaint, layer: &CALayer) {
         if self.background != old.background {
-            layer.setBackgroundColor(cg_color(self.background).as_deref());
+            layer.counted_set_background_color(cg_color(self.background).as_deref());
         }
         if self.radius != old.radius || self.continuous != old.continuous {
             set_corners(layer, self.radius as CGFloat, self.continuous);
@@ -1118,7 +1119,7 @@ fn shape_mask(
     radii: CornerRadii,
 ) -> Retained<CAShapeLayer> {
     let mask = slot.get_or_insert_with(CAShapeLayer::new).clone();
-    mask.setFrame(rect);
+    mask.counted_set_frame(rect);
     mask.setPath(Some(&rounded(rect, radii)));
     mask
 }

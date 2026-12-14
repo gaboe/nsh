@@ -32,6 +32,7 @@
 //! ([`super::drop_raster`]), so no picture waits for a view that may never
 //! show.
 
+use crate::ca_stats::CountedLayer;
 use std::{
     any::Any,
     sync::{
@@ -1546,7 +1547,8 @@ pub(super) fn show(layer: &CALayer, raster: &Raster) -> bool {
         layer.setContentsRect(rect);
     }
     // SAFETY: an IOSurface is a valid `contents` object.
-    unsafe { layer.setContents(Some(&object)) };
+    unsafe { layer.counted_set_contents(Some(&object)) };
+    crate::ca_stats::draw(layer);
     true
 }
 

@@ -29,6 +29,7 @@ mod animation;
 mod app;
 mod blur;
 mod box_none;
+mod ca_stats;
 mod canvas;
 mod chrome;
 mod decor;

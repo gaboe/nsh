@@ -63,6 +63,7 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::{CALayer, CALayerDelegate, CATransform3D, kCAGravityBottomLeft};
 
+use crate::ca_stats::CountedLayer;
 use crate::surface::Surface;
 
 /// Scroll position and extent of a [`ViewKind::Scroll`] view.
@@ -710,6 +711,7 @@ define_class!(
     unsafe impl CALayerDelegate for Drawer {
         #[unsafe(method(drawLayer:inContext:))]
         fn draw_layer(&self, layer: &CALayer, cx: &CGContext) {
+            crate::ca_stats::draw(layer);
             let Some(view) = self.ivars().load() else {
                 return;
             };
@@ -822,7 +824,7 @@ fn redraw_dropped(view: &ViewObj, layer: &CALayer) {
                 view.id()
             );
             view.clear_canvas_painted();
-            layer.setNeedsDisplay();
+            layer.counted_set_needs_display();
         }
     });
 }
@@ -3116,7 +3118,7 @@ impl NshView {
     pub(crate) fn restyle(&self) {
         // Opacity is the layer's (an animated one changes without a move).
         if let Some(layer) = self.shown_layer() {
-            layer.setOpacity(self.state().opacity().clamp(0.0, 1.0));
+            layer.counted_set_opacity(self.state().opacity().clamp(0.0, 1.0));
         }
         crate::decor::apply(self);
     }
@@ -3199,8 +3201,8 @@ impl NshView {
             // as a layer that holds no picture ([`Self::resize_content_layers`]).
             if let Some((layer, _)) = self.ivars().content.borrow().as_deref() {
                 // SAFETY: clearing the layer's contents.
-                unsafe { layer.setContents(None) };
-                layer.setBounds(CGRect::ZERO);
+                unsafe { layer.counted_set_contents(None) };
+                layer.counted_set_bounds(CGRect::ZERO);
                 // It shows no atlas place any more: what Core Animation draws
                 // into it later is all of its picture.
                 if layer.contentsRect() != crate::text::UNIT_RECT {
@@ -3237,7 +3239,7 @@ impl NshView {
         }
         self.update_canvas_overlay();
         self.clear_canvas_painted();
-        layer.setNeedsDisplay();
+        layer.counted_set_needs_display();
     }
 
     /// Shows the picture of its text the engine thread painted, if it has
@@ -3348,12 +3350,12 @@ impl NshView {
         }
         if let Some((layer, _)) = &c.overlay {
             if layer.frame() != bounds {
-                layer.setFrame(bounds);
+                layer.counted_set_frame(bounds);
                 // A canvas that grew may no longer fit the 4096 pixel
                 // bound its density was picked under.
                 layer.setContentsScale(self.content_scale(bounds.size));
             }
-            layer.setNeedsDisplay();
+            layer.counted_set_needs_display();
         }
         changed
     }
@@ -3424,7 +3426,7 @@ impl NshView {
         // Above the decoration behind it (fills, gradients, inset
         // shadows), below the children and the borders in front.
         layer.setZPosition(crate::decor::BEHIND / 2.0);
-        layer.setFrame(bounds);
+        layer.counted_set_frame(bounds);
         *self.ivars().content.borrow_mut() = Some(Box::new((layer.clone(), drawer)));
         layer
     }
@@ -3443,9 +3445,9 @@ impl NshView {
     /// Puts its content layer at `bounds` ([`NshView::content_frame`]).
     fn set_content_frame(&self, layer: &CALayer, bounds: CGRect) {
         if self.is_leaf_layer() {
-            layer.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
+            layer.counted_set_bounds(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
         } else {
-            layer.setFrame(bounds);
+            layer.counted_set_frame(bounds);
         }
     }
 
@@ -3477,7 +3479,7 @@ impl NshView {
         }
         let size = self.ns().frame().size;
         let layer = self.new_content_layer(CGRect::new(CGPoint::new(0.0, 0.0), size));
-        layer.setNeedsDisplay();
+        layer.counted_set_needs_display();
         layer
     }
 
@@ -3491,10 +3493,10 @@ impl NshView {
             // its leaves.
             b.removeFromSuperlayer();
             b.setTransform(IDENTITY);
-            b.setOpacity(1.0);
+            b.counted_set_opacity(1.0);
             b.setHidden(false);
             b.setZPosition(0.0);
-            b.setPosition(CGPoint::new(0.0, 0.0));
+            b.counted_set_position(CGPoint::new(0.0, 0.0));
             // Its view's layer draws the decoration there.
             let old = self.ivars().box_paint.take();
             crate::decor::BoxPaint::default().write(old, &b);
@@ -3514,12 +3516,12 @@ impl NshView {
         };
         layer.removeFromSuperlayer();
         layer.setTransform(IDENTITY);
-        layer.setOpacity(1.0);
+        layer.counted_set_opacity(1.0);
         layer.setHidden(false);
         layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
         layer.setZPosition(crate::decor::BEHIND / 2.0);
         let size = layer.bounds().size;
-        layer.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
+        layer.counted_set_frame(CGRect::new(CGPoint::new(0.0, 0.0), size));
         if let Some(host) = self.with_body(NSView::layer) {
             host.addSublayer(&layer);
         }
@@ -3563,7 +3565,7 @@ impl NshView {
                 c
             });
             if c.frame() != bounds {
-                c.setFrame(bounds);
+                c.counted_set_frame(bounds);
             }
             if !layer.superlayer().is_some_and(|s| std::ptr::eq(&*s, &**c)) {
                 c.addSublayer(layer);
@@ -3589,7 +3591,7 @@ impl NshView {
                 && frame.size.width == bounds.size.width
                 && frame.size.height == bounds.size.height
             {
-                layer.setFrame(bounds);
+                layer.counted_set_frame(bounds);
             }
             // Where its next drawing around the pan happens: a drag keeps it
             // on Core Animation's threads from that drawing on, not only
@@ -3744,7 +3746,7 @@ impl NshView {
                     self.clear_canvas_painted();
                 }
                 layer.setContentsScale(factor);
-                layer.setNeedsDisplay();
+                layer.counted_set_needs_display();
             }
         };
         if let Some((layer, _)) = self.ivars().content.borrow().as_deref() {
@@ -3812,7 +3814,7 @@ impl NshView {
             // backing store: a part redrawn would start from an empty one.
             if frame_changed || changed || self.ivars().rastered.get() {
                 self.clear_canvas_painted();
-                layer.setNeedsDisplay();
+                layer.counted_set_needs_display();
             }
             if frame_changed || self.ivars().has_overlay() || changed || self.ivars().rastered.get()
             {
@@ -3830,7 +3832,7 @@ impl NshView {
         } else {
             layer.bounds().size.height - (local_y + rect.size.height.0 as CGFloat)
         };
-        layer.setNeedsDisplayInRect(CGRect::new(
+        layer.counted_set_needs_display_in_rect(CGRect::new(
             CGPoint::new(local_x, y),
             CGSize::new(rect.size.width.0 as CGFloat, rect.size.height.0 as CGFloat),
         ));
@@ -3939,7 +3941,7 @@ impl NshView {
         };
         let origin = self.placed_rect().origin;
         if layer.position() != origin {
-            layer.setPosition(origin);
+            layer.counted_set_position(origin);
         }
     }
 
@@ -4009,7 +4011,7 @@ impl NshView {
         if let Some(b) = &*self.ivars().cell_box.borrow() {
             let size = self.ns().frame().size;
             if b.bounds().size != size {
-                b.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), size));
+                b.counted_set_bounds(CGRect::new(CGPoint::new(0.0, 0.0), size));
             }
             if let Ok(s) = self.0.ivars().state.try_borrow() {
                 let clips = s.clips();
@@ -4055,7 +4057,7 @@ impl NshView {
         }
         let origin = self.layer_origin();
         if layer.position() != origin {
-            layer.setPosition(origin);
+            layer.counted_set_position(origin);
         }
         let before = layer.transform();
         let t = transform.as_ref().map_or(IDENTITY, ca_transform);
@@ -4069,7 +4071,7 @@ impl NshView {
         }
         let opacity = opacity.clamp(0.0, 1.0);
         if layer.opacity() != opacity {
-            layer.setOpacity(opacity);
+            layer.counted_set_opacity(opacity);
         }
         if layer.isHidden() != hidden {
             layer.setHidden(hidden);
@@ -4555,7 +4557,7 @@ impl NshView {
         }
         let b = CALayer::new();
         b.setAnchorPoint(CGPoint::new(0.0, 0.0));
-        b.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), self.ns().frame().size));
+        b.counted_set_bounds(CGRect::new(CGPoint::new(0.0, 0.0), self.ns().frame().size));
         b.setMasksToBounds(self.state().clips());
         self.ivars().box_paint.set(Default::default());
         for leaf in self.leaf_children() {
