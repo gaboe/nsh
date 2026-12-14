@@ -2508,11 +2508,21 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
         nsh_core::EventKind::Press,
         &nsh_core::EventPayload::None
     ));
+    let first_commit = core.commit().expect("the first commit of the new patch");
+    screen.apply(&first_commit);
+    let laid_out = core.work_counts().since(before).layouts;
     pump_screen(&mut core, &mut screen);
     let in_view = core.work_counts().since(before).mount_items;
+    // The view's size, measured by that commit, makes the rows it asks for
+    // (a row or two past the guess) from those made: no row is laid out again.
+    assert_eq!(
+        core.work_counts().since(before).layouts,
+        laid_out,
+        "the size measured after the first commit lays out no row again"
+    );
     // The first commit: the rows in view (41 of 20 points in 820) and a
-    // lead of 8 below them, not the reach.
-    for k in [0, 20, 40, 48] {
+    // lead of 4 below the guess of them, not the reach.
+    for k in [0, 20, 40, 43] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} before the frame"
@@ -2545,10 +2555,19 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     // The work share, apart from which rows: the first commit holds ~70%
     // of the open's items (2444 of 3465); without the first frame's
     // range ~96%.
-    let open = core.work_counts().since(before).mount_items;
+    let work = core.work_counts().since(before);
+    let open = work.mount_items;
     assert!(
         in_view * 4 <= open * 3,
         "the first commit makes the rows in view only: {in_view} of {open} items"
+    );
+    // The two steps cost little more than one commit of the whole reach
+    // (3202 items, 3 commits on NSH main; the rows the reach adds are the
+    // measured view's, 105 where main made 102).
+    assert!(work.commits <= 3, "{} commits", work.commits);
+    assert!(
+        open <= 3202 * 11 / 10,
+        "the open makes {open} items, a single commit made 3202"
     );
 }
 

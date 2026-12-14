@@ -980,11 +980,12 @@ pub(crate) struct Dv {
     /// The rows made last.
     rows_window: crate::window::RowWindow,
     /// A new patch shows: its first frame makes the rows in view, a short
-    /// lead and the rows made before that touch them; the reach around them
+    /// lead (a few rows, which a viewport measured taller than the guess is
+    /// in) and the rows made before that touch them; the reach around them
     /// follows on the next frame.
-    first_frame: Rc<Cell<bool>>,
-    /// The rows the first frame made, which the reach must change to
-    /// render again.
+    first_frame: Signal<bool>,
+    /// The rows the first frame made: a viewport measured a row or two taller
+    /// than the guess is in them already, and the rows stay.
     first_rows: Rc<RefCell<Range<usize>>>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
@@ -1032,8 +1033,8 @@ impl Dv {
             hscroll_x: Rc::default(),
             nav: Rc::default(),
             rows_window: Default::default(),
-            first_frame: Rc::default(),
-            first_rows: Rc::new(RefCell::new(0..0)),
+            first_frame: signal(false),
+            first_rows: Rc::default(),
             pending_jump: Rc::default(),
         };
         dv.follow_props();
@@ -1050,23 +1051,16 @@ impl Dv {
     /// A new patch makes the rows in view first and the reach around them
     /// in the commit after the next frame.
     fn reach_after_next_frame(&self) {
-        if self.first_frame.replace(true) {
+        *self.first_rows.borrow_mut() = 0..0;
+        if self.first_frame.get_untracked() {
             return;
         }
+        self.first_frame.set(true);
         let dv = self.clone();
         self.spawn(async move {
             next_frame().await;
             dv.first_frame.set(false);
-            if dv.reach_moves() {
-                dv.rev.update(|r| *r += 1);
-            }
         });
-    }
-
-    /// Whether the rows in view now differ from the first frame's: the view
-    /// renders again only then, as a frame that changes no rows is no change.
-    fn reach_moves(&self) -> bool {
-        untracked(|| self.visible_rows()) != *self.first_rows.borrow()
     }
 
     /// Keeps the parser and its task alive through prop and view updates.
@@ -1221,8 +1215,14 @@ impl Dv {
             let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
             let y = (scroll.min(end) - inset.top).max(Points::ZERO);
             let visible = st.geometry.range(y, height, 0);
-            let rows = self.rows_window.opening(visible, st.geometry.rows());
-            *self.first_rows.borrow_mut() = rows.clone();
+            let count = st.geometry.rows();
+            let mut first = self.first_rows.borrow_mut();
+            let kept = first.start..first.end.min(count);
+            if kept.start <= visible.start && visible.end <= kept.end {
+                return kept;
+            }
+            let rows = self.rows_window.opening(visible, count);
+            *first = rows.clone();
             return rows;
         }
         let y = (scroll - inset.top).max(Points::ZERO);
