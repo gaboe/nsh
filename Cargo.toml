@@ -8,6 +8,7 @@ members = [
     "examples/tasks-rs",
     "examples/embed-gpui/run",
     "tests/compat/rust/app-dirs/native",
+    "tests/compat/rust/test-ids/native",
 ]
 # The GPUI backend is a workspace of its own (`crates/gpui/Cargo.toml`).
 exclude = ["crates/gpui"]

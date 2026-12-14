@@ -1,0 +1,5 @@
+{
+  "name": "Rust Test Ids",
+  "id": "com.example.nsh.test-ids",
+  "rust": "native"
+}

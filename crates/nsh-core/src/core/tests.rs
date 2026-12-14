@@ -36947,7 +36947,7 @@ mod views {
         assert_eq!(hidden(&batch), Some((id, false)));
     }
 
-    /// A view that a press renames, its id bound to a signal.
+    /// A view that each press steps through: a name, another name, no name, a name again.
     #[derive(Default)]
     struct Named;
 
@@ -36959,17 +36959,16 @@ mod views {
         type Event = NoEvent;
 
         fn view(_: NamedProps, _: Scope<NoEvent>) -> impl IntoElement {
-            let renamed = signal(false);
+            let step = signal(0_u8);
             view()
                 .size_10()
-                .optional_test_id(move || {
-                    Some(SharedString::from(if renamed.get() {
-                        "new-name"
-                    } else {
-                        "old-name"
-                    }))
+                .optional_test_id(move || match step.get() {
+                    0 => Some(SharedString::from("old-name")),
+                    1 => Some(SharedString::from("new-name")),
+                    2 => None,
+                    _ => Some(SharedString::from("again")),
                 })
-                .on_press(move || renamed.set(!renamed.get()))
+                .on_press(move || step.set((step.get() + 1).min(3)))
         }
     }
 
@@ -36987,19 +36986,47 @@ mod views {
             })
         };
         let node = named(&batch, "old-name").expect("the view under its first name");
-        assert!(c.component_event(node, EventKind::Press, &EventPayload::None));
-        let batch = c.commit().unwrap();
-        // The same view under the new name: nothing is created or removed.
-        assert_eq!(named(&batch, "new-name"), Some(node));
-        assert_eq!(named(&batch, "old-name"), None);
-        assert!(
-            !batch
+        // A lookup in the current tree, not only the batch's diff.
+        let in_tree = |c: &Core<FakeEngine>, name: &str| {
+            c.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.props
+                        .as_deref()
+                        .is_some_and(|p| p.test_id.as_deref() == Some(name))
+                })
+                .map(|(_, node)| node.id)
+        };
+        let created_or_removed = |batch: &MountBatch| {
+            batch
                 .items
                 .iter()
-                .any(|i| matches!(i, MountItem::Create { .. } | MountItem::Remove { .. })),
-            "{:?}",
-            batch.items
-        );
+                .any(|i| matches!(i, MountItem::Create { .. } | MountItem::Remove { .. }))
+        };
+        // Some -> Some: the same view under the new name; nothing is created or removed.
+        assert!(c.component_event(node, EventKind::Press, &EventPayload::None));
+        let batch = c.commit().unwrap();
+        assert_eq!(named(&batch, "new-name"), Some(node));
+        assert_eq!(named(&batch, "old-name"), None);
+        assert_eq!(in_tree(&c, "new-name"), Some(node));
+        assert_eq!(in_tree(&c, "old-name"), None);
+        assert!(!created_or_removed(&batch), "{:?}", batch.items);
+        // Some -> None: the view stays, and its id leaves the batch and the tree.
+        assert!(c.component_event(node, EventKind::Press, &EventPayload::None));
+        let batch = c.commit().unwrap();
+        assert!(batch.items.iter().any(|i| matches!(
+            i,
+            MountItem::ViewProps { id, props } if *id == node && props.test_id.is_none()
+        )));
+        assert_eq!(named(&batch, "new-name"), None);
+        assert_eq!(in_tree(&c, "new-name"), None);
+        assert!(!created_or_removed(&batch), "{:?}", batch.items);
+        // None -> Some: the same view is found under its name again.
+        assert!(c.component_event(node, EventKind::Press, &EventPayload::None));
+        let batch = c.commit().unwrap();
+        assert_eq!(named(&batch, "again"), Some(node));
+        assert_eq!(in_tree(&c, "again"), Some(node));
+        assert!(!created_or_removed(&batch), "{:?}", batch.items);
     }
 
     #[test]
