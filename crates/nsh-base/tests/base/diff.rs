@@ -2547,7 +2547,7 @@ fn a_switch_to_a_shorter_file_makes_all_its_rows_in_the_first_commit() {
     pump_screen(&mut core, &mut screen);
     next_frame_screen(&mut core, &mut screen);
     assert!(
-        has_line(&screen, &bench_line(0, 0)) == false,
+        !has_line(&screen, &bench_line(0, 0)),
         "scrolled past the first rows"
     );
     press_on(&mut core, &screen, "id:switch");
