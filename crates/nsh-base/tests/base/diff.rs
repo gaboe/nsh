@@ -2341,7 +2341,14 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     pump_timed(&mut core, &mut phases);
     let in_view = core.work_counts().since(before).mount_items;
     let reach = pump_frames(&mut core, &mut phases);
+    let open = in_view + reach;
     assert!(in_view > 0, "the new patch shows at once");
+    // Without the first frame's window the first commit holds ~96% of the
+    // open's items (3067 of 3202); with it ~66% (2118 of 3230).
+    assert!(
+        in_view * 4 <= open * 3,
+        "the first commit makes the rows in view only: {in_view} of {open} items"
+    );
     assert!(
         reach > 0,
         "the rows of the reach are mounted on the next frame ({in_view} items before it)"
