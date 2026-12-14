@@ -1066,14 +1066,7 @@ impl Dv {
     /// Whether the rows in view now differ from the first frame's: the view
     /// renders again only then, as a frame that changes no rows is no change.
     fn reach_moves(&self) -> bool {
-        let st = self.st.borrow();
-        let lh = st.font.line_height.max(px(1.0));
-        let inset = self.content_inset_untracked();
-        let y = (self.content_scroll_y.get_untracked() - inset.top).max(Points::ZERO);
-        let height = self.viewport.get_untracked().height.max(lh * 40.0);
-        let visible = st.geometry.range(y, height, 0);
-        let rows = self.rows_window.rows(visible, st.geometry.rows());
-        rows != *self.first_rows.borrow()
+        untracked(|| self.visible_rows()) != *self.first_rows.borrow()
     }
 
     /// Keeps the parser and its task alive through prop and view updates.
