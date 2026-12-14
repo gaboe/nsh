@@ -983,6 +983,9 @@ pub(crate) struct Dv {
     /// lead and the rows made before that touch them; the reach around them
     /// follows on the next frame.
     first_frame: Rc<Cell<bool>>,
+    /// The rows the first frame made, which the reach must change to
+    /// render again.
+    first_rows: Rc<RefCell<Range<usize>>>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
@@ -1030,6 +1033,7 @@ impl Dv {
             nav: Rc::default(),
             rows_window: Default::default(),
             first_frame: Rc::default(),
+            first_rows: Rc::new(RefCell::new(0..0)),
             pending_jump: Rc::default(),
         };
         dv.follow_props();
@@ -1053,8 +1057,23 @@ impl Dv {
         self.spawn(async move {
             next_frame().await;
             dv.first_frame.set(false);
-            dv.rev.update(|r| *r += 1);
+            if dv.reach_moves() {
+                dv.rev.update(|r| *r += 1);
+            }
         });
+    }
+
+    /// Whether the rows in view now differ from the first frame's: the view
+    /// renders again only then, as a frame that changes no rows is no change.
+    fn reach_moves(&self) -> bool {
+        let st = self.st.borrow();
+        let lh = st.font.line_height.max(px(1.0));
+        let inset = self.content_inset_untracked();
+        let y = (self.content_scroll_y.get_untracked() - inset.top).max(Points::ZERO);
+        let height = self.viewport.get_untracked().height.max(lh * 40.0);
+        let visible = st.geometry.range(y, height, 0);
+        let rows = self.rows_window.rows(visible, st.geometry.rows());
+        rows != *self.first_rows.borrow()
     }
 
     /// Keeps the parser and its task alive through prop and view updates.
@@ -1209,7 +1228,9 @@ impl Dv {
             let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
             let y = (scroll.min(end) - inset.top).max(Points::ZERO);
             let visible = st.geometry.range(y, height, 0);
-            return self.rows_window.opening(visible, st.geometry.rows());
+            let rows = self.rows_window.opening(visible, st.geometry.rows());
+            *self.first_rows.borrow_mut() = rows.clone();
+            return rows;
         }
         let y = (scroll - inset.top).max(Points::ZERO);
         let visible = st.geometry.range(y, measured.max(lh * 40.0), 0);
