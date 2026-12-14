@@ -45,8 +45,8 @@ use objc2_quartz_core::{
     kCALineCapButt, kCALineCapRound, kCATransitionFade,
 };
 
-use crate::ca_stats::CountedLayer;
 use crate::{
+    ca_stats::CountedLayer,
     image::Picture,
     surface::quiet,
     view::{NshView, ViewState},
@@ -388,7 +388,10 @@ impl Decor {
     fn set_background(&self, layer: &CALayer, color: Color) {
         match &self.fill {
             Some(fill) => fill.setFillColor(cg_color(color).as_deref()),
-            None => layer.counted_set_background_color(cg_color(color).as_deref()),
+            None => {
+                layer.counted_set_background_color(cg_color(color).as_deref());
+                sync_opaque(layer);
+            }
         }
     }
 
@@ -1009,6 +1012,33 @@ impl BoxPaint {
         if self.radius != old.radius || self.continuous != old.continuous {
             set_corners(layer, self.radius as CGFloat, self.continuous);
         }
+        sync_opaque(layer);
+    }
+}
+
+/// Whether `NSH_OPAQUE=1`: layers with an opaque rectangular background are
+/// marked opaque, so the compositor need not blend them. A measurement
+/// switch; read once.
+fn opaque_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NSH_OPAQUE").is_ok_and(|v| v == "1"))
+}
+
+/// With `NSH_OPAQUE=1`, marks `layer` opaque when its own state makes it so:
+/// a background color at full alpha, square corners and no mask. Content
+/// drawn into a backing store (text) never goes through here: an opaque
+/// backing store leaves what the layer does not draw black.
+pub(crate) fn sync_opaque(layer: &CALayer) {
+    if !opaque_on() {
+        return;
+    }
+    let opaque = layer.cornerRadius() == 0.0
+        && layer.mask().is_none()
+        && layer
+            .backgroundColor()
+            .is_some_and(|c| CGColor::alpha(Some(&c)) == 1.0);
+    if layer.isOpaque() != opaque {
+        layer.setOpaque(opaque);
     }
 }
 

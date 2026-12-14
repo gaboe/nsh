@@ -1265,12 +1265,18 @@ fn set_look(
     if see_through {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         if let Some(layer) = container.as_ref().and_then(|c| c.layer()) {
-            crate::surface::quiet(|| layer.setBackgroundColor(None));
+            crate::surface::quiet(|| {
+                layer.setBackgroundColor(None);
+                crate::decor::sync_opaque(&layer);
+            });
         }
     } else if let Some(color) = surface.background.get() {
         window.setBackgroundColor(Some(&ns_color(color)));
         if let Some(layer) = container.as_ref().and_then(|c| c.layer()) {
-            crate::surface::quiet(|| layer.setBackgroundColor(Some(&crate::text::cg_color(color))));
+            crate::surface::quiet(|| {
+                layer.setBackgroundColor(Some(&crate::text::cg_color(color)));
+                crate::decor::sync_opaque(&layer);
+            });
         }
     }
     let mut effect = held.backdrop.borrow_mut();
@@ -2709,7 +2715,10 @@ pub(crate) fn set_background(surface: &Surface, color: nsh_core::Color) {
     for w in windows.values().filter(|w| !w.held.transparent.get()) {
         w.window.setBackgroundColor(Some(&ns));
         if let Some(layer) = w.container.layer() {
-            crate::surface::quiet(|| layer.setBackgroundColor(Some(&crate::text::cg_color(color))));
+            crate::surface::quiet(|| {
+                layer.setBackgroundColor(Some(&crate::text::cg_color(color)));
+                crate::decor::sync_opaque(&layer);
+            });
         }
     }
 }
