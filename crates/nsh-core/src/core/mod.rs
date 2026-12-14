@@ -12587,8 +12587,7 @@ impl<M: TextEngine> Core<M> {
         if let Some((hash, box_size, layout, measured)) = outgoing {
             self.measure_cache.insert_laid(hash, box_size, layout);
             if let Some((max_width, size)) = measured {
-                self.measure_cache
-                    .insert(hash, max_width.map(Points), size);
+                self.measure_cache.insert(hash, max_width.map(Points), size);
             }
         }
         true
@@ -14146,7 +14145,11 @@ impl<M: TextEngine> Core<M> {
                                 layout
                             }
                         };
-                        (layout, true, shareable.then_some((cx.layout_hash, box_size)))
+                        (
+                            layout,
+                            true,
+                            shareable.then_some((cx.layout_hash, box_size)),
+                        )
                     }
                 };
                 let text = cx.text.clone();

@@ -2568,7 +2568,7 @@ fn strings_moving_to_another_row_are_not_prepared_again() {
             (0..TICKER)
                 .map(|slot| Op::SetText {
                     id: 1001 + slot * 2,
-                    text: format!("tick-{tick}-{slot}").into(),
+                    text: format!("tick-{tick}-{slot}"),
                 })
                 .collect(),
         );
@@ -2580,14 +2580,17 @@ fn strings_moving_to_another_row_are_not_prepared_again() {
         (0..ROWS)
             .map(|row| Op::SetText {
                 id: 11 + row * 2,
-                text: string((row + 1) % ROWS).into(),
+                text: string((row + 1) % ROWS),
             })
             .collect(),
     );
     c.commit().unwrap();
     let work = c.work_counts().since(before);
     assert_eq!(work.text_prepares, 0, "no string is prepared again");
-    assert_eq!(work.text_layout_shared, ROWS as u64, "each layout is shared");
+    assert_eq!(
+        work.text_layout_shared, ROWS as u64,
+        "each layout is shared"
+    );
     // A string no row showed before is prepared once.
     let before = c.work_counts();
     apply(
