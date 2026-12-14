@@ -36947,6 +36947,61 @@ mod views {
         assert_eq!(hidden(&batch), Some((id, false)));
     }
 
+    /// A view that a press renames, its id bound to a signal.
+    #[derive(Default)]
+    struct Named;
+
+    #[derive(Clone, PartialEq, Props)]
+    struct NamedProps {}
+
+    impl Component for Named {
+        type Props = NamedProps;
+        type Event = NoEvent;
+
+        fn view(_: NamedProps, _: Scope<NoEvent>) -> impl IntoElement {
+            let renamed = signal(false);
+            view()
+                .size_10()
+                .optional_test_id(move || {
+                    Some(SharedString::from(if renamed.get() {
+                        "new-name"
+                    } else {
+                        "old-name"
+                    }))
+                })
+                .on_press(move || renamed.set(!renamed.get()))
+        }
+    }
+
+    #[test]
+    fn a_bound_test_id_follows_its_signal_in_place() {
+        let mut c = core();
+        c.mount_root(&Root::new::<Named>(|| NamedProps {}));
+        let batch = c.commit().unwrap();
+        let named = |batch: &MountBatch, name: &str| {
+            batch.items.iter().find_map(|i| match i {
+                MountItem::ViewProps { id, props } if props.test_id.as_deref() == Some(name) => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+        };
+        let node = named(&batch, "old-name").expect("the view under its first name");
+        assert!(c.component_event(node, EventKind::Press, &EventPayload::None));
+        let batch = c.commit().unwrap();
+        // The same view under the new name: nothing is created or removed.
+        assert_eq!(named(&batch, "new-name"), Some(node));
+        assert_eq!(named(&batch, "old-name"), None);
+        assert!(
+            !batch
+                .items
+                .iter()
+                .any(|i| matches!(i, MountItem::Create { .. } | MountItem::Remove { .. })),
+            "{:?}",
+            batch.items
+        );
+    }
+
     #[test]
     fn an_elements_accessibility_value_follows_its_signals() {
         let mut c = core();

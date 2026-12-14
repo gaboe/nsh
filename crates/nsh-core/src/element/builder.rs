@@ -2577,6 +2577,15 @@ pub trait Interactive: Element {
         self
     }
 
+    /// The id UI tests find it by while it is set (`None`: none), for a
+    /// view whose name follows its state, as a diff line's does.
+    fn optional_test_id(mut self, id: impl IntoReactive<Option<SharedString>>) -> Self {
+        super::host::bind_prop(self.node(), id, |id: Option<SharedString>| {
+            Prop::TestId(id.map(|id| id.to_arc()))
+        });
+        self
+    }
+
     /// The HTML element the web draws the view as (a paragraph, a
     /// landmark, a list), for search engines and readers of the page's
     /// markup, where `role` cannot say it: headings are
