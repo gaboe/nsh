@@ -2146,12 +2146,14 @@ fn pump_frames(
 ) -> u64 {
     let before = core.work_counts();
     for _ in 0..8 {
+        // What the tasks that a frame woke changed is committed too, before
+        // the next look at what waits.
         core.run_component_tasks();
+        pump_timed(core, phases);
         if !core.wants_frame() {
             break;
         }
         core.run_frame(Instant::now());
-        pump_timed(core, phases);
     }
     core.work_counts().since(before).mount_items
 }
@@ -2342,6 +2344,6 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     assert!(in_view > 0, "the new patch shows at once");
     assert!(
         reach > 0,
-        "the reach follows on the next frame ({in_view} items before it)"
+        "the rows of the reach are mounted on the next frame ({in_view} items before it)"
     );
 }
