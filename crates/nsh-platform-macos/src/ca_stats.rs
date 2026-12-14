@@ -74,11 +74,14 @@ pub(crate) fn draw(layer: &CALayer) {
 /// One commit of an explicit transaction (`surface::quiet`).
 pub(crate) fn commit() {
     count(&COMMITS);
+    if on() {
+        tick(None);
+    }
 }
 
 /// Prints the counts since the last line once a second, with the layer census
 /// of `view`'s layer tree. Main thread only, from a surface frame.
-pub(crate) fn tick(view: &NSView) {
+pub(crate) fn tick(view: Option<&NSView>) {
     let now = Instant::now();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     match *last {
@@ -92,7 +95,14 @@ pub(crate) fn tick(view: &NSView) {
         Some(_) => *last = Some(now),
     }
     drop(last);
-    let (layers, opaque) = view.layer().map_or((0, 0), |root| census(&root));
+    // A commit outside a display frame has no view: it repeats the last census.
+    static CENSUS: Mutex<(u64, u64)> = Mutex::new((0, 0));
+    let mut census_now = CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(root) = view.and_then(|v| v.layer()) {
+        *census_now = census(&root);
+    }
+    let (layers, opaque) = *census_now;
+    drop(census_now);
     let line = format!(
         "ca-stats draws={} px={} needs={} frame={} contents={} opacity={} bg={} commits={} layers={} opaque={}",
         DRAWS.swap(0, Relaxed),

@@ -1620,7 +1620,7 @@ impl Surface {
             return;
         }
         if crate::ca_stats::on() {
-            crate::ca_stats::tick(self.root.ns());
+            crate::ca_stats::tick(Some(self.root.ns()));
         }
         let clock = objc2_quartz_core::CACurrentMediaTime();
         self.last_tick.set(clock);
