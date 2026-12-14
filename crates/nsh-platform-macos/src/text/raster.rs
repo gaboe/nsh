@@ -1231,7 +1231,7 @@ const POOL_BYTES: usize = 64 << 20;
 /// window server to let go of what it replaced. Batches that keep coming
 /// (a list scrolling) paint into the surfaces they free again soon, and
 /// marking those in between would cost two calls into the kernel each.
-const QUIET: Duration = Duration::from_secs(1);
+const QUIET: Duration = Duration::from_secs(4);
 
 /// How many times in a row a quiet pool looks again for surfaces only the
 /// window server still shows, before it waits for the next batch: it lets
