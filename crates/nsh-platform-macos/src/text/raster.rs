@@ -2650,7 +2650,7 @@ mod tests {
     /// Paints 300 labels whose values change every tick, as gtop's numbers
     /// do, and prints each tick's paint time, surfaces made and let go, and
     /// minor page faults. `BENCH_TICKS` sets the ticks (default 60); the
-    /// first five are warm-up. `cargo test -p nsh-platform-macos --lib
+    /// first five are warm-up. `BENCH_GAP_MS` waits between ticks (default 0). `cargo test -p nsh-platform-macos --lib
     /// --release ticking_labels_bench -- --ignored --nocapture`
     #[test]
     #[ignore = "ticking labels timing benchmark"]
@@ -2662,11 +2662,21 @@ mod tests {
             .and_then(|v| v.parse().ok())
             .unwrap_or(60);
         assert!(ticks > 5, "BENCH_TICKS must exceed the 5 warm-up ticks");
+        // gtop ticks every 3 s; a gap lets the pool's quiet-time collection run.
+        let gap = std::time::Duration::from_millis(
+            std::env::var("BENCH_GAP_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+        );
         let n: u32 = 300;
         let mut state = State::default();
         let mut shown: Option<Rasters> = None;
         let mut rows = Vec::new();
         for tick in 0..ticks {
+            if tick > 0 {
+                std::thread::sleep(gap);
+            }
             let mut batch = MountBatch { items: Vec::new() };
             for i in 0..n {
                 let (item, size) = ticking_item(&engine, 10_000 + i, tick);
