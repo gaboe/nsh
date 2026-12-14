@@ -21,7 +21,13 @@
 //! reads (`token()` of `nsh`); it reads `nsh.json`'s theme with
 //! [`tokens_of`], which `nsh/base`'s registry brings. What draws with them
 //! is the app's: no component of `nsh/base` reads them, but for the
-//! default reading typography of `TextView`.
+//! default reading typography of `TextView`, the `selection` color and the
+//! syntax colors of code (`Editor`, `DiffView`, `TextView`'s code blocks):
+//! the app's own tokens `syntax-comment`, `syntax-keyword`, `syntax-string`,
+//! `syntax-number`, `syntax-title` (function and class names), `syntax-attr`
+//! (attributes, parameters, properties), `syntax-built` (types, built-ins,
+//! tags) and `syntax-deletion` replace Allsum's code palette, each with a
+//! light and a dark value. One a theme leaves out keeps Allsum's color.
 
 use std::sync::{Arc, LazyLock};
 

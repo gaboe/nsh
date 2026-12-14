@@ -512,7 +512,7 @@ The defaults are the theme's tokens (`crate::theme()`), so a theme and the dark 
 | `definitionLink` | A 1 point line of `primary` under the link's text, on each row it covers |
 
 Syntax colors are `crate::syntax`'s `Token` styles, Allsum's palette in light and dark (the table in `text-view.md`
-"Syntax highlighting"). The font is a prop, not a class: the editor measures its text in it, grown by the user's text size, and its rows'
+"Syntax highlighting"), or the theme's `syntax-*` tokens where it sets them. The font is a prop, not a class: the editor measures its text in it, grown by the user's text size, and its rows'
 texts keep the app's values, which the core grows. A row's text is one line, clipped where it ends.
 
 ## Accessibility

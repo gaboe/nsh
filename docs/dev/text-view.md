@@ -187,6 +187,11 @@ color (the `codeBlockCode` part's).
 | built | `#0a7285` / `#6fd3d8` | `support.function.builtin`, `support.macro` (`println!`), `support.type`, type `storage.type` (`f32`, `int`), `entity.name.tag` |
 | deletion | `#cf222e` / `#f87171` | `markup.deleted` |
 
+An app's theme replaces each color with its own tokens, light and dark: `syntax-comment`, `syntax-keyword`, `syntax-string`,
+`syntax-number`, `syntax-title`, `syntax-attr`, `syntax-built` and `syntax-deletion` (the rows above, in order). A token the
+theme leaves out keeps the color in the table. The editor, the diff view and the code blocks read them where they make
+their spans, so a new theme re-colors them (`Token::style`).
+
 Markdown's `markup.bold` / `markup.italic` are bold / italic; everything else (punctuation, plain identifiers, operator
 symbols) keeps the code's own color. The kinds and what they cover are Allsum's mapping of highlight.js's classes onto
 its `--hl-*` tokens (allsum-io `web/src/tokens.css`, `web/src/docs/app.css`).

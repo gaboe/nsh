@@ -16,6 +16,7 @@ use nsh_core::{element::StyleRefinement, prelude::*};
 pub(crate) use self::syntect_syntaxes::load_async;
 #[cfg(feature = "highlight")]
 pub(crate) use self::syntect_syntaxes::{Parse, find_syntax, loaded, plain, scope_token, syntaxes};
+use crate::theme::theme;
 
 /// What a span of code is, colored alike (as Allsum's `--hl-*` tokens
 /// color highlight.js's classes).
@@ -51,22 +52,38 @@ pub(crate) enum Token {
 
 #[cfg_attr(not(feature = "highlight"), allow(dead_code))]
 impl Token {
-    /// Allsum's reading palette (its `--hl-*` tokens), light and dark.
+    /// The theme token that colors the kind (`syntax-keyword`) and
+    /// Allsum's reading palette (its `--hl-*` tokens), light and dark,
+    /// which colors it while the theme sets none.
+    fn palette(self) -> Option<(&'static str, AdaptiveColor)> {
+        let color = AdaptiveColor::rgb;
+        Some(match self {
+            Self::Comment => ("syntax-comment", color(0x6e7781, 0x7d7a72)),
+            Self::Keyword => ("syntax-keyword", color(0x8250df, 0xc4a7ff)),
+            Self::String => ("syntax-string", color(0x116329, 0x9fd68a)),
+            Self::Number => ("syntax-number", color(0x953800, 0xf5b27a)),
+            Self::Title => ("syntax-title", color(0x0550ae, 0x82b8ff)),
+            Self::Attr => ("syntax-attr", color(0x7d4e00, 0xf0c674)),
+            Self::Built => ("syntax-built", color(0x0a7285, 0x6fd3d8)),
+            Self::Deletion => ("syntax-deletion", color(0xcf222e, 0xf87171)),
+            Self::Bold | Self::Italic | Self::Operator | Self::Storage => return None,
+        })
+    }
+
+    /// The style of the kind: the theme's `syntax-*` color for it
+    /// ([`Token::palette`]) or Allsum's. It reads the theme where it is
+    /// called, so a view that makes its spans in a reactive scope makes
+    /// them again when the theme changes.
     pub(crate) fn style(self) -> StyleRefinement {
         let s = StyleRefinement::default();
-        let color = AdaptiveColor::rgb;
+        let s = match self.palette() {
+            Some((name, fallback)) => s.text_color(theme().color(name).unwrap_or(fallback)),
+            None => s,
+        };
         match self {
-            Self::Comment => s.text_color(color(0x6e7781, 0x7d7a72)).italic(),
-            Self::Keyword => s.text_color(color(0x8250df, 0xc4a7ff)),
-            Self::String => s.text_color(color(0x116329, 0x9fd68a)),
-            Self::Number => s.text_color(color(0x953800, 0xf5b27a)),
-            Self::Title => s.text_color(color(0x0550ae, 0x82b8ff)),
-            Self::Attr => s.text_color(color(0x7d4e00, 0xf0c674)),
-            Self::Built => s.text_color(color(0x0a7285, 0x6fd3d8)),
-            Self::Deletion => s.text_color(color(0xcf222e, 0xf87171)),
+            Self::Comment | Self::Italic => s.italic(),
             Self::Bold => s.font_weight(FontWeight::BOLD),
-            Self::Italic => s.italic(),
-            Self::Operator | Self::Storage => s,
+            _ => s,
         }
     }
 

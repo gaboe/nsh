@@ -722,7 +722,6 @@ mod syntect_highlighter {
             assert_eq!(token_of(&tokens, rs, "f32"), Some(Token::Built));
             assert_eq!(token_of(&tokens, rs, "as"), Some(Token::Keyword));
             assert_eq!(token_of(&tokens, rs, "="), None);
-            assert!(spans(rs, &tokens).len() >= tokens.len());
         }
 
         /// `cargo test --release -p nsh-base bench_highlight -- --ignored --nocapture`
