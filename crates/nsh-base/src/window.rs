@@ -88,6 +88,24 @@ impl RowWindow {
         self.window.set(Window::default());
     }
 
+    /// The rows to make first for content just shown, with `visible` of
+    /// `count` rows in view: those and half a reach around them, and the
+    /// rows made last where they touch these (kept, they change in place;
+    /// dropped now, they would be made again a frame later). The window is
+    /// left as it was: `reset` it for the reach to follow.
+    pub(crate) fn opening(&self, visible: Range<usize>, count: usize) -> Range<usize> {
+        let lead = MIN_AHEAD / 2;
+        let start = visible.start.saturating_sub(lead).min(count);
+        let end = (visible.end + lead).min(count);
+        let made = self.window.get();
+        let made = made.start.min(count)..made.end.min(count);
+        if made.start < made.end && made.start <= end && start <= made.end {
+            made.start.min(start)..made.end.max(end)
+        } else {
+            start..end
+        }
+    }
+
     /// The rows to make with `visible` of `count` rows in view: the
     /// previous window while it covers them with half a viewport to spare
     /// (and as far as the scroll goes in the next few of its steps), else
@@ -189,6 +207,24 @@ mod tests {
         assert_eq!(w.rows(100..140, 1000), 80..280);
         // A jump (a line revealed far away) is no step.
         assert_eq!(w.rows(900..940, 1000), 880..1000);
+    }
+
+    #[test]
+    fn an_opening_window_is_the_rows_in_view_a_lead_and_the_rows_made_that_touch_them() {
+        let w = RowWindow::default();
+        // Nothing made yet: the rows in view and half the reach each side.
+        assert_eq!(w.opening(100..140, 1000), 92..148);
+        assert_eq!(w.opening(0..40, 1000), 0..48);
+        assert_eq!(w.opening(990..1000, 1000), 982..1000);
+        // Rows made that touch them stay, as far as the content goes.
+        assert_eq!(w.rows(100..140, 1000), 80..200);
+        assert_eq!(w.opening(100..140, 1000), 80..200);
+        assert_eq!(w.opening(100..140, 150), 80..150);
+        // Rows made far from them do not: made again, they would be
+        // changed for rows nobody sees.
+        assert_eq!(w.opening(500..540, 1000), 492..548);
+        w.reset();
+        assert_eq!(w.opening(100..140, 1000), 92..148);
     }
 
     #[test]

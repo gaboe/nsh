@@ -979,8 +979,9 @@ pub(crate) struct Dv {
     pub(crate) nav: Rc<Cell<Option<super::review::Nav>>>,
     /// The rows made last.
     rows_window: crate::window::RowWindow,
-    /// A new patch shows: its first frame makes the rows in view only, the
-    /// reach around them follows on the next frame.
+    /// A new patch shows: its first frame makes the rows in view, a short
+    /// lead and the rows made before that touch them; the reach around them
+    /// follows on the next frame.
     first_frame: Rc<Cell<bool>>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
@@ -1042,8 +1043,8 @@ impl Dv {
         self.rev.update(|r| *r += 1);
     }
 
-    /// A new patch makes only the rows in view in its first commit and
-    /// the reach around them in the commit after the next frame.
+    /// A new patch makes the rows in view first and the reach around them
+    /// in the commit after the next frame.
     fn reach_after_next_frame(&self) {
         if self.first_frame.replace(true) {
             return;
@@ -1051,6 +1052,7 @@ impl Dv {
         let dv = self.clone();
         self.spawn(async move {
             next_frame().await;
+            dv.rows_window.reset();
             dv.first_frame.set(false);
             dv.rev.update(|r| *r += 1);
         });
@@ -1110,8 +1112,7 @@ impl Dv {
             let ignore_whitespace = dv.props.ignore_whitespace.get();
             let (model_changed, syntax_changed, opened) = {
                 let mut st = dv.st.borrow_mut();
-                let mut opened = false;
-                let (model_changed, syntax_changed) = match (old, new, patch_text) {
+                let (model_changed, syntax_changed, opened) = match (old, new, patch_text) {
                     (None, None, Some(text)) => {
                         let joined = files::join(
                             &text,
@@ -1121,9 +1122,12 @@ impl Dv {
                         let name = language.map(|l| l.to_string()).or(joined.path.clone());
                         let syntax_changed =
                             st.set_syntax(languages::resolve(name.as_deref().unwrap_or("")).1);
+                        // Another language or whitespace setting of the
+                        // patch on show is no new patch.
+                        let opened =
+                            !(st.patch && st.old.text == joined.old && st.new.text == joined.new);
                         st.set_patch(joined, ignore_whitespace);
-                        opened = true;
-                        (true, syntax_changed)
+                        (true, syntax_changed, opened)
                     }
                     (old, new, _) => {
                         let name = language.as_ref().map_or("", |l| l.as_str());
@@ -1133,7 +1137,7 @@ impl Dv {
                             new.as_ref().map_or("", |text| text.as_str()),
                             ignore_whitespace,
                         );
-                        (model_changed, syntax_changed)
+                        (model_changed, syntax_changed, false)
                     }
                 };
                 if model_changed {
@@ -1192,13 +1196,24 @@ impl Dv {
         self.geo.get();
         let st = self.st.borrow();
         let lh = st.font.line_height.max(px(1.0));
-        let y = (self.content_scroll_y.get() - self.content_inset().top).max(Points::ZERO);
-        let height = self.viewport.get().height.max(lh * 40.0);
-        let visible = st.geometry.range(y, height, 0);
+        let inset = self.content_inset();
+        let scroll = self.content_scroll_y.get();
+        let measured = self.viewport.get().height;
         if self.first_frame.get() {
-            self.rows_window.reset();
-            return visible;
+            // The offset the new rows allow: the scroll view still reports
+            // the last content's, which a shorter one may not reach.
+            let height = if measured > Points::ZERO {
+                measured
+            } else {
+                lh * 40.0
+            };
+            let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
+            let y = (scroll.min(end) - inset.top).max(Points::ZERO);
+            let visible = st.geometry.range(y, height, 0);
+            return self.rows_window.opening(visible, st.geometry.rows());
         }
+        let y = (scroll - inset.top).max(Points::ZERO);
+        let visible = st.geometry.range(y, measured.max(lh * 40.0), 0);
         self.rows_window.rows(visible, st.geometry.rows())
     }
 
