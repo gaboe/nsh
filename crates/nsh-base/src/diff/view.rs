@@ -382,27 +382,37 @@ fn gutter_row(
         })
     };
     // A stable view per row: `each` keeps it while the row stays in view,
-    // whatever the row shows.
+    // whatever the row shows. The row's tint and its name for tests sit on
+    // the place itself. The name carries the side too (`diff-line:new:2`),
+    // because a line number's text is ambiguous when an old and a new line
+    // share it.
     let place = row_place(&dv, row, column, HoverPart::Gutter);
     let tint_el = selected_tint(&dv, row, column);
     let press_dv = dv.clone();
-    place
-        .child(dynamic(move || {
-            let ((tint, number), old_number) = gutter_cell.get()?;
-            let mut el = view()
-                .absolute()
-                .inset_0()
-                .bg(move || line_tint(props, tint).unwrap_or(AdaptiveColor::TRANSPARENT));
-            // A name per line for tests (`diff-line:new:2`): a line number's
-            // text is ambiguous when an old and a new line share it.
+    let place = place
+        .bg(move || {
+            gutter_cell
+                .get()
+                .and_then(|((tint, _), _)| line_tint(props, tint))
+                .unwrap_or(AdaptiveColor::TRANSPARENT)
+        })
+        .optional_test_id(move || -> Option<SharedString> {
+            let ((tint, number), _) = gutter_cell.get()?;
             let named = match (column, tint) {
                 (_, Tint::Filler) => None,
                 (Column::Old, _) | (Column::Both, Tint::Deleted) => Some(("old", number)),
                 _ => Some(("new", number)),
             };
-            if let Some((side, Some(number))) = named {
-                el = el.test_id(&format!("diff-line:{side}:{number}"));
+            match named {
+                Some((side, Some(number))) => {
+                    Some(SharedString::from(format!("diff-line:{side}:{number}")))
+                }
+                _ => None,
             }
+        });
+    place
+        .child(dynamic(move || {
+            let ((tint, number), old_number) = gutter_cell.get()?;
             // The numbers and signs beside the first wrapped line.
             let lh = lh.clone();
             let mut first = view()
@@ -479,28 +489,29 @@ fn gutter_row(
                     None => sign,
                 });
             }
-            el = el.child(first);
-            if props.indicators.get() == DiffIndicators::Bars {
-                let which = match tint {
-                    Tint::Added => Some((DiffViewPart::IndicatorAdded, ADDED)),
-                    Tint::Deleted => Some((DiffViewPart::IndicatorDeleted, DELETED)),
-                    _ => None,
-                };
-                if let Some((p, color)) = which {
-                    el = el.child(part(
-                        view()
-                            .absolute()
-                            .right_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(px(BAR))
-                            .bg(color),
-                        props,
-                        p,
-                    ));
-                }
+            Some(first)
+        }))
+        .child(dynamic(move || {
+            let ((tint, _), _) = gutter_cell.get()?;
+            if props.indicators.get() != DiffIndicators::Bars {
+                return None;
             }
-            Some(el)
+            let (p, color) = match tint {
+                Tint::Added => (DiffViewPart::IndicatorAdded, ADDED),
+                Tint::Deleted => (DiffViewPart::IndicatorDeleted, DELETED),
+                _ => return None,
+            };
+            Some(part(
+                view()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(BAR))
+                    .bg(color),
+                props,
+                p,
+            ))
         }))
         .child(tint_el)
 }

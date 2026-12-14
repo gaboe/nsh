@@ -5804,7 +5804,7 @@ style text:+ color #00ff00ff
 style text:− opacity 0.5
 absent 2
 # The added line's row in the app's row height.
-frame id:diff-line:new:2 0 0 22 30
+frame id:diff-line:new:2 0 60 22 30
 expect PadContent 126
 expect PadHunk 0@54
 # Tapping code with selectLineOnPress selects the line and emits onLineNumberPress.
