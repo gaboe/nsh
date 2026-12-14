@@ -382,8 +382,8 @@ fn gutter_row(
         })
     };
     // A stable view per row: `each` keeps it while the row stays in view,
-    // whatever the row shows. The row's tint and its name for tests sit on
-    // the place itself. The name carries the side too (`diff-line:new:2`),
+    // whatever the row shows. The row's name for tests sits on the place
+    // itself; its tint is a child view. The name carries the side too (`diff-line:new:2`),
     // because a line number's text is ambiguous when an old and a new line
     // share it.
     let place = row_place(&dv, row, column, HoverPart::Gutter);
