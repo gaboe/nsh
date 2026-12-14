@@ -2099,6 +2099,8 @@ enum BenchMode {
 }
 
 thread_local! {
+    /// The work of each commit since the bench last drained it.
+    static COMMIT_WORK: std::cell::RefCell<Vec<nsh_core::WorkCounts>> = const { std::cell::RefCell::new(Vec::new()) };
     static BENCH_MODE: std::cell::Cell<BenchMode> = const { std::cell::Cell::new(BenchMode::Open) };
 }
 
@@ -2194,6 +2196,7 @@ fn pump_timed(
         if batch.is_some() {
             first.get_or_insert((start.elapsed(), core.work_counts().since(counts)));
             phases.push(core.take_commit_phases());
+            COMMIT_WORK.with(|w| w.borrow_mut().push(core.work_counts().since(counts)));
         }
         core.take_events(&mut events);
         if events.is_empty() {
@@ -2297,6 +2300,18 @@ fn bench_diff_open_and_switch() {
                 println!(
                     "      first commit: mount items {} layouts {} | open total: mount items {} layouts {}",
                     first.mount_items, first.layouts, work.mount_items, work.layouts,
+                );
+            }
+            let works = COMMIT_WORK.with(|w| std::mem::take(&mut *w.borrow_mut()));
+            for (j, w) in works.iter().enumerate() {
+                println!(
+                    "      work {j}: mount items {} layouts {} layout hits {} text measures {} style misses {} list binds {}",
+                    w.mount_items,
+                    w.layouts,
+                    w.layout_cache_hits,
+                    w.text_measures,
+                    w.style_cache_misses,
+                    w.list_binds,
                 );
             }
             for (j, p) in phases.iter().enumerate() {
@@ -2512,7 +2527,7 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     let in_view = core.work_counts().since(before).mount_items;
     // The first commit: the rows in view (41 of 20 points in 820) and a
     // lead of 8 below them, not the reach.
-    for k in [0, 20, 40, 48] {
+    for k in [0, 20, 40, 47] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} before the frame"
@@ -2524,30 +2539,43 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
             "line {k} before the frame"
         );
     }
-    // The tasks ran once, the frame not yet: the reach waits for it.
+    // The tasks ran once, the frame not yet: the reach waits for it, and the
+    // viewport the first layout measured makes no row the first commit did
+    // not (a row or two more in view is within the rows made).
+    let first_commit = core.work_counts();
     core.run_component_tasks();
     pump_screen(&mut core, &mut screen);
+    assert_eq!(
+        core.work_counts().since(first_commit).layouts,
+        0,
+        "the measured viewport laid out rows again"
+    );
     for k in [60, 95] {
         assert!(
             !has_line(&screen, &bench_line(0, k)),
             "line {k} after the tasks ran, before the frame"
         );
     }
-    // One frame later: the reach.
+    // One frame later: the reach, half a page each side of the rows in view
+    // (the rest follows a scroll).
     next_frame_screen(&mut core, &mut screen);
-    for k in [0, 48, 60, 95] {
+    for k in [0, 48, 60] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} after one frame"
         );
     }
+    assert!(
+        !has_line(&screen, &bench_line(0, 95)),
+        "line 95 after one frame: the reach is half a page"
+    );
     assert!(!core.wants_frame(), "the reach took one frame");
-    // The work share, apart from which rows: the first commit holds ~70%
-    // of the open's items (2444 of 3465); without the first frame's
-    // range ~96%.
+    // The work share, apart from which rows: the first commit holds ~80%
+    // of the open's items (2274 of 2816); without the first frame's
+    // range ~96% (the reach is half a page, so less is left for the frame).
     let open = core.work_counts().since(before).mount_items;
     assert!(
-        in_view * 4 <= open * 3,
+        in_view * 10 <= open * 9,
         "the first commit makes the rows in view only: {in_view} of {open} items"
     );
 }
@@ -2764,10 +2792,12 @@ fn a_taller_window_makes_its_rows_in_view_before_the_frame_and_the_reach_after()
         );
     }
     next_frame_screen(&mut core, &mut screen);
-    for k in [75, 95] {
-        assert!(
-            has_line(&screen, &bench_line(0, k)),
-            "line {k} after one frame"
-        );
-    }
+    assert!(
+        has_line(&screen, &bench_line(0, 75)),
+        "line 75 after one frame"
+    );
+    assert!(
+        !has_line(&screen, &bench_line(0, 95)),
+        "line 95 after one frame: the reach is half a page"
+    );
 }

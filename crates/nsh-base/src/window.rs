@@ -98,7 +98,7 @@ impl RowWindow {
         let end = (visible.end + lead).min(count);
         let (made_start, made_end) = self.made.get();
         let made = made_start.min(count)..made_end.min(count);
-        self.plan(visible, count);
+        self.reach_opening(&visible, count);
         let rows = if made.start < made.end && made.start <= end && start <= made.end {
             made.start.min(start)..made.end.max(end)
         } else {
@@ -106,6 +106,26 @@ impl RowWindow {
         };
         self.made.set((rows.start, rows.end));
         rows
+    }
+
+    /// Plans the window for `visible` as `rows` does, but a window made anew
+    /// reaches half a page past the rows in view each side, no further: the
+    /// rows of a patch just shown are made at once, a longer reach is made
+    /// when the viewport moves and finds it needed.
+    fn reach_opening(&self, visible: &Range<usize>, count: usize) {
+        let kept = self.window.get();
+        self.plan(visible.clone(), count);
+        let mut w = self.window.get();
+        if (w.start, w.end) == (kept.start, kept.end) {
+            return;
+        }
+        // Slack of a margin, as the viewport measured after the first layout
+        // may show a row or two more than the one assumed before it.
+        let margin = (visible.len() / 2).max(self.margin) + self.margin;
+        w.start = w.start.max(visible.start.saturating_sub(margin));
+        w.end = w.end.min((visible.end + margin).min(count));
+        w.lead = 0;
+        self.window.set(w);
     }
 
     /// The rows to make with `visible` of `count` rows in view; see
@@ -251,26 +271,23 @@ mod tests {
     }
 
     #[test]
-    fn an_opening_moves_the_window_as_rows_does() {
+    fn an_opening_reaches_half_a_page_each_side_and_the_scroll_the_rest() {
         // A deep scroll in a long file, then a shorter one the old offset
-        // is past the end of: the rows a scroll up reaches stay those of
-        // a view that was not opened.
-        let opened = RowWindow::default();
-        let plain = RowWindow::default();
-        for w in [&opened, &plain] {
-            w.rows(900..940, 1000);
-            w.rows(910..950, 1000);
-        }
-        assert_eq!(opened.opening(260..300, 300), 252..300);
-        let rows = plain.rows(260..300, 300);
-        assert_eq!(opened.rows(260..300, 300), rows);
-        // At rest, after an opening: the window a plain call made, not one
-        // made anew for the next frame's slightly taller view.
-        let (opened, plain) = (RowWindow::default(), RowWindow::default());
-        opened.opening(0..40, 1000);
-        let rows = plain.rows(0..40, 1000);
-        assert_eq!(opened.rows(0..41, 1000), rows);
-        assert_eq!(plain.rows(0..41, 1000), rows);
+        // is past the end of: the window made anew reaches half a page
+        // and a margin past the rows in view, not a page and a half.
+        let w = RowWindow::default();
+        w.rows(900..940, 1000);
+        w.rows(910..950, 1000);
+        assert_eq!(w.opening(260..300, 300), 252..300);
+        assert_eq!(w.rows(260..300, 300), 236..300);
+        // At rest, after an opening: that window stays for the next frame's
+        // slightly taller view, not one made anew.
+        let w = RowWindow::default();
+        assert_eq!(w.opening(0..40, 1000), 0..48);
+        assert_eq!(w.rows(0..41, 1000), 0..64);
+        assert_eq!(w.rows(0..42, 1000), 0..64);
+        // The viewport moving past it makes the full reach.
+        assert_eq!(w.rows(30..72, 1000), 9..177);
     }
 
     #[test]

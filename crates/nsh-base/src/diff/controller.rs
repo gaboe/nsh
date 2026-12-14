@@ -987,8 +987,9 @@ pub(crate) struct Dv {
     /// follows on the next frame.
     first_frame: Rc<Cell<bool>>,
     /// The rows the first frame made, which the reach must change to
-    /// render again.
-    first_rows: Rc<RefCell<Range<usize>>>,
+    /// render again. The viewport measured after that frame's first layout
+    /// moves the rows in view by a row or so; rows already made keep.
+    first_rows: Rc<RefCell<Option<Range<usize>>>>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
@@ -1037,7 +1038,7 @@ impl Dv {
             nav: Rc::default(),
             rows_window: Default::default(),
             first_frame: Rc::default(),
-            first_rows: Rc::new(RefCell::new(0..0)),
+            first_rows: Rc::default(),
             pending_jump: Rc::default(),
         };
         dv.follow_props();
@@ -1054,6 +1055,7 @@ impl Dv {
     /// A new patch makes the rows in view first and the reach around them
     /// in the commit after the next frame.
     fn reach_after_next_frame(&self) {
+        *self.first_rows.borrow_mut() = None;
         if self.first_frame.replace(true) {
             return;
         }
@@ -1070,7 +1072,8 @@ impl Dv {
     /// Whether the rows in view now differ from the first frame's: the view
     /// renders again only then, as a frame that changes no rows is no change.
     fn reach_moves(&self) -> bool {
-        untracked(|| self.visible_rows()) != *self.first_rows.borrow()
+        let moved = untracked(|| self.visible_rows());
+        self.first_rows.borrow().as_ref() != Some(&moved)
     }
 
     /// Keeps the parser and its task alive through prop and view updates.
@@ -1225,8 +1228,15 @@ impl Dv {
             let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
             let y = (scroll.min(end) - inset.top).max(Points::ZERO);
             let visible = st.geometry.range(y, height, 0);
+            let mut made = self.first_rows.borrow_mut();
+            if let Some(rows) = made
+                .as_ref()
+                .filter(|r| r.start <= visible.start && visible.end <= r.end)
+            {
+                return rows.clone();
+            }
             let rows = self.rows_window.opening(visible, st.geometry.rows());
-            *self.first_rows.borrow_mut() = rows.clone();
+            *made = Some(rows.clone());
             return rows;
         }
         let y = (scroll - inset.top).max(Points::ZERO);
