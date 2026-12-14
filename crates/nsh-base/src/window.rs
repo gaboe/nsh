@@ -28,8 +28,6 @@ const LEAD_MAX: usize = 8;
 #[derive(Debug, Clone)]
 pub(crate) struct RowWindow {
     window: Rc<Cell<Window>>,
-    /// The rows last returned, the ones made.
-    made: Rc<Cell<(usize, usize)>>,
     /// Rows kept made past the viewport's edges, at least.
     margin: usize,
     /// Rows made ahead of the viewport when the window moves, at least.
@@ -63,7 +61,6 @@ impl RowWindow {
     pub(crate) fn reaching(margin: usize, ahead: usize) -> Self {
         RowWindow {
             window: Rc::default(),
-            made: Rc::default(),
             margin,
             ahead,
             follow: false,
@@ -79,7 +76,6 @@ impl RowWindow {
     pub(crate) fn following(margin: usize) -> Self {
         RowWindow {
             window: Rc::default(),
-            made: Rc::default(),
             margin,
             ahead: 0,
             follow: true,
@@ -87,43 +83,47 @@ impl RowWindow {
     }
 
     /// The rows to make first for content just shown, with `visible` of
-    /// `count` rows in view: those and half a reach around them, and the
-    /// rows made last where they touch these (kept, they change in place;
-    /// dropped now, they would be made again a frame later). The window
-    /// moves as `rows` moves it for `visible`, so the rows of the next
-    /// `rows` are those of a view that was not opened this way.
-    pub(crate) fn opening(&self, visible: Range<usize>, count: usize) -> Range<usize> {
+    /// `count` rows in view: those and a lead of half a margin each side, and
+    /// the rows `made` before where they touch these (kept, they change in
+    /// place; dropped now, they would be made again a frame later). The
+    /// window then reaches half a page past the rows in view (see
+    /// `reach_opening`), as far as it needs to keep those rows too.
+    pub(crate) fn opening(
+        &self,
+        visible: Range<usize>,
+        count: usize,
+        made: Range<usize>,
+    ) -> Range<usize> {
         let lead = MIN_AHEAD / 2;
         let start = visible.start.saturating_sub(lead).min(count);
         let end = (visible.end + lead).min(count);
-        let (made_start, made_end) = self.made.get();
-        let made = made_start.min(count)..made_end.min(count);
-        self.reach_opening(&visible, count);
+        let made = made.start.min(count)..made.end.min(count);
         let rows = if made.start < made.end && made.start <= end && start <= made.end {
             made.start.min(start)..made.end.max(end)
         } else {
             start..end
         };
-        self.made.set((rows.start, rows.end));
+        self.reach_opening(&visible, count, &rows);
         rows
     }
 
-    /// Plans the window for `visible` as `rows` does, but a window made anew
-    /// reaches half a page past the rows in view each side, no further: the
-    /// rows of a patch just shown are made at once, a longer reach is made
-    /// when the viewport moves and finds it needed.
-    fn reach_opening(&self, visible: &Range<usize>, count: usize) {
-        let kept = self.window.get();
+    /// Plans the window for content just shown, with `visible` of `count`
+    /// rows in view and `rows` made first: the rows in view and half a page
+    /// and a margin past each edge, no further, and `rows` too. The rows of
+    /// a patch just shown are made at once, a longer reach is made when the
+    /// viewport moves and finds it needed. The viewport measured after the
+    /// first layout may show a row or two more than the one assumed before
+    /// it, which the margin allows for.
+    pub(crate) fn reach_opening(&self, visible: &Range<usize>, count: usize, rows: &Range<usize>) {
         self.plan(visible.clone(), count);
         let mut w = self.window.get();
-        if (w.start, w.end) == (kept.start, kept.end) {
-            return;
-        }
-        // Slack of a margin, as the viewport measured after the first layout
-        // may show a row or two more than the one assumed before it.
         let margin = (visible.len() / 2).max(self.margin) + self.margin;
-        w.start = w.start.max(visible.start.saturating_sub(margin));
-        w.end = w.end.min((visible.end + margin).min(count));
+        w.start = visible.start.saturating_sub(margin).min(count);
+        w.end = (visible.end + margin).min(count);
+        if rows.start < rows.end {
+            w.start = w.start.min(rows.start);
+            w.end = w.end.max(rows.end);
+        }
         w.lead = 0;
         self.window.set(w);
     }
@@ -131,9 +131,7 @@ impl RowWindow {
     /// The rows to make with `visible` of `count` rows in view; see
     /// `plan`.
     pub(crate) fn rows(&self, visible: Range<usize>, count: usize) -> Range<usize> {
-        let rows = self.plan(visible, count);
-        self.made.set((rows.start, rows.end));
-        rows
+        self.plan(visible, count)
     }
 
     /// The rows to make with `visible` of `count` rows in view: the
@@ -241,20 +239,31 @@ mod tests {
 
     #[test]
     fn an_opening_window_is_the_rows_in_view_a_lead_and_the_rows_made_that_touch_them() {
+        let none = 0..0;
         // Nothing made yet: the rows in view and half the reach each side.
-        assert_eq!(RowWindow::default().opening(100..140, 1000), 92..148);
-        assert_eq!(RowWindow::default().opening(0..40, 1000), 0..48);
-        assert_eq!(RowWindow::default().opening(990..1000, 1000), 982..1000);
+        assert_eq!(
+            RowWindow::default().opening(100..140, 1000, none.clone()),
+            92..148
+        );
+        assert_eq!(
+            RowWindow::default().opening(0..40, 1000, none.clone()),
+            0..48
+        );
+        assert_eq!(
+            RowWindow::default().opening(990..1000, 1000, none.clone()),
+            982..1000
+        );
         // Rows made that touch them stay, as far as the content goes.
         let w = RowWindow::default();
-        assert_eq!(w.rows(100..140, 1000), 80..200);
-        assert_eq!(w.opening(100..140, 1000), 80..200);
-        assert_eq!(w.opening(100..140, 150), 80..150);
+        let made = w.rows(100..140, 1000);
+        assert_eq!(made, 80..200);
+        assert_eq!(w.opening(100..140, 1000, made.clone()), 80..200);
+        assert_eq!(w.opening(100..140, 150, made.clone()), 80..150);
         // Rows made far from them do not: made again, they would be
         // changed for rows nobody sees.
         let w = RowWindow::default();
-        assert_eq!(w.rows(100..140, 1000), 80..200);
-        assert_eq!(w.opening(500..540, 1000), 492..548);
+        let made = w.rows(100..140, 1000);
+        assert_eq!(w.opening(500..540, 1000, made), 492..548);
     }
 
     #[test]
@@ -263,11 +272,23 @@ mod tests {
         // Scrolled down, further down, back up: 0..200.
         assert_eq!(w.rows(100..140, 1000), 80..200);
         assert_eq!(w.rows(130..170, 1000), 110..270);
-        assert_eq!(w.rows(100..140, 1000), 0..200);
+        let made = w.rows(100..140, 1000);
+        assert_eq!(made, 0..200);
         // Other content at the same rows, then the frame after: the rows
         // made are still there, not the 80..200 of a window made anew.
-        assert_eq!(w.opening(100..140, 1000), 0..200);
+        assert_eq!(w.opening(100..140, 1000, made), 0..200);
         assert_eq!(w.rows(100..140, 1000), 0..200);
+    }
+
+    #[test]
+    fn an_opening_keeps_the_rows_it_made_in_a_shorter_content() {
+        // A window of 0..110 at rest, then 90 rows: the first frame makes
+        // all of them, and the next `rows` keeps them.
+        let w = RowWindow::default();
+        let made = w.rows(0..41, 1000);
+        assert_eq!(made, 0..102);
+        assert_eq!(w.opening(0..41, 90, made), 0..90);
+        assert_eq!(w.rows(0..41, 90), 0..90);
     }
 
     #[test]
@@ -277,17 +298,31 @@ mod tests {
         // and a margin past the rows in view, not a page and a half.
         let w = RowWindow::default();
         w.rows(900..940, 1000);
-        w.rows(910..950, 1000);
-        assert_eq!(w.opening(260..300, 300), 252..300);
+        let made = w.rows(910..950, 1000);
+        assert_eq!(w.opening(260..300, 300, made), 252..300);
         assert_eq!(w.rows(260..300, 300), 236..300);
+        // Half a page and a margin each side, in the middle of the rows too.
+        let w = RowWindow::default();
+        assert_eq!(w.opening(100..140, 1000, 0..0), 92..148);
+        assert_eq!(w.rows(100..140, 1000), 76..164);
         // At rest, after an opening: that window stays for the next frame's
         // slightly taller view, not one made anew.
         let w = RowWindow::default();
-        assert_eq!(w.opening(0..40, 1000), 0..48);
+        assert_eq!(w.opening(0..40, 1000, 0..0), 0..48);
         assert_eq!(w.rows(0..41, 1000), 0..64);
         assert_eq!(w.rows(0..42, 1000), 0..64);
         // The viewport moving past it makes the full reach.
         assert_eq!(w.rows(30..72, 1000), 9..177);
+    }
+
+    #[test]
+    fn a_measured_viewport_plans_the_reach_again_for_the_rows_kept() {
+        // Opened for 41 rows in view, 49 made; measured as 46 rows: the rows
+        // made fit, the reach is planned for 46 and the next `rows` keeps it.
+        let w = RowWindow::default();
+        assert_eq!(w.opening(0..41, 1000, 0..0), 0..49);
+        w.reach_opening(&(0..46), 1000, &(0..49));
+        assert_eq!(w.rows(0..46, 1000), 0..73);
     }
 
     #[test]

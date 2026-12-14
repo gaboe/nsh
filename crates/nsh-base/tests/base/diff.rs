@@ -2272,6 +2272,8 @@ fn bench_diff_open_and_switch() {
         println!(
             "{name}: press | to last commit ms | first commit ms | commits | mount items | layouts | text measures"
         );
+        // The warm-up commits left their work in the list.
+        COMMIT_WORK.with(|w| w.borrow_mut().clear());
         let (mut to_big, mut to_small) = (Vec::new(), Vec::new());
         for press in 0..presses {
             let before = core.work_counts();
@@ -2387,14 +2389,39 @@ fn SwitchBench() -> impl IntoElement {
                 api.set_scroll_offset(point(px(0.0), px(3400.0)));
             }
         }))
+        .child(button("page").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(820.0)));
+            }
+        }))
+        .child(button("near").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(40.0)));
+            }
+        }))
+        .child(button("top").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(0.0)));
+            }
+        }))
 }
 
 /// A headless core of 1280 x 820 showing `SwitchBench` of `patches`, its
 /// batches applied to a screen.
 fn start_switch(patches: [String; 2]) -> (nsh_core::Core<nsh_core::ApproxTextEngine>, Screen) {
+    start_switch_in(820.0, patches)
+}
+
+/// [`start_switch`] in a core `height` points tall.
+fn start_switch_in(
+    height: f32,
+    patches: [String; 2],
+) -> (nsh_core::Core<nsh_core::ApproxTextEngine>, Screen) {
     SWITCH_PATCHES.with(|p| *p.borrow_mut() = patches);
-    let mut core =
-        nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
+    let mut core = nsh_core::Core::new(
+        nsh_core::ApproxTextEngine,
+        Size::new(px(1280.0), px(height)),
+    );
     core.mount_root(&nsh_testing::windowed_root::<SwitchBench>());
     let mut screen = Screen::default();
     screen.apply(&core.commit().expect("the first frame"));
@@ -2468,9 +2495,14 @@ fn has_line(screen: &Screen, line: &str) -> bool {
 
 /// A patch of one hunk of 30 rows, in the shape of [`bench_patch`]'s.
 fn short_patch() -> String {
+    rows_patch(30)
+}
+
+/// A patch of one hunk of `rows` rows, in the shape of [`bench_patch`]'s.
+fn rows_patch(rows: usize) -> String {
     let mut body = String::new();
     let (mut old, mut new) = (0, 0);
-    for k in 0..30 {
+    for k in 0..rows {
         let sign = match k % 10 {
             3 | 4 => {
                 old += 1;
@@ -2523,6 +2555,10 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
         nsh_core::EventKind::Press,
         &nsh_core::EventPayload::None
     ));
+    // The counts of the first commit alone, before the layout events it sent
+    // reach the components: what they make is counted after it.
+    screen.apply(&core.commit().expect("the first commit"));
+    let first_commit = core.work_counts();
     pump_screen(&mut core, &mut screen);
     let in_view = core.work_counts().since(before).mount_items;
     // The first commit: the rows in view (41 of 20 points in 820) and a
@@ -2542,7 +2578,6 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     // The tasks ran once, the frame not yet: the reach waits for it, and the
     // viewport the first layout measured makes no row the first commit did
     // not (a row or two more in view is within the rows made).
-    let first_commit = core.work_counts();
     core.run_component_tasks();
     pump_screen(&mut core, &mut screen);
     assert_eq!(
@@ -2799,5 +2834,284 @@ fn a_taller_window_makes_its_rows_in_view_before_the_frame_and_the_reach_after()
     assert!(
         !has_line(&screen, &bench_line(0, 95)),
         "line 95 after one frame: the reach is half a page"
+    );
+}
+
+/// `cargo test --release -p nsh-base --test base bench_diff_first_scroll --
+/// --ignored --nocapture`: the first scroll by a page (820 points) right
+/// after a long patch opened, which makes the rows the reach left out. A
+/// view mounted with the 5000-line patch, and one switched to the 3000-line
+/// patch from the 100-line one, 15 times each: the press's time to the last
+/// commit and the views it created.
+#[test]
+#[ignore = "a benchmark; run it in release with --ignored --nocapture"]
+fn bench_diff_first_scroll() {
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    for name in ["fresh", "switch"] {
+        let mut times = Vec::new();
+        for run in 0..15 {
+            let (mut core, mut screen) = if name == "fresh" {
+                start_switch([bench_patch(50), bench_patch(1)])
+            } else {
+                let (mut core, mut screen) = start_switch([bench_patch(1), bench_patch(30)]);
+                press_on(&mut core, &screen, "id:switch");
+                pump_screen(&mut core, &mut screen);
+                (core, screen)
+            };
+            for _ in 0..3 {
+                next_frame_screen(&mut core, &mut screen);
+            }
+            let start = Instant::now();
+            press_on(&mut core, &screen, "id:page");
+            let (mut created, _) = pump_screen(&mut core, &mut screen);
+            created += next_frame_screen(&mut core, &mut screen).0;
+            let wall = start.elapsed();
+            println!(
+                "{name} {run:>2}: first scroll {:>8.3} ms, {created} views created",
+                ms(wall)
+            );
+            times.push(wall);
+        }
+        times.sort();
+        println!(
+            "median ms: first scroll after {name} {:.3}",
+            ms(times[times.len() / 2])
+        );
+    }
+}
+
+/// A headless core of 1280 x `height` showing `DiffBench` in open mode, its
+/// first frame delivered; the press target opens the big patch.
+fn open_bench(
+    height: f32,
+) -> (
+    nsh_core::Core<nsh_core::ApproxTextEngine>,
+    Screen,
+    nsh_core::NodeId,
+) {
+    BENCH_MODE.set(BenchMode::Open);
+    let mut core = nsh_core::Core::new(
+        nsh_core::ApproxTextEngine,
+        Size::new(px(1280.0), px(height)),
+    );
+    core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+    let mut screen = Screen::default();
+    let first = core.commit().expect("the first frame");
+    screen.apply(&first);
+    let host = first
+        .items
+        .iter()
+        .find_map(|i| match i {
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child,
+                ..
+            } => Some(*child),
+            _ => None,
+        })
+        .expect("the root's host");
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    (core, screen, host)
+}
+
+/// A view measured 400 points tall (20 rows) shows another patch: its reach
+/// is half a page and a margin past those rows (to row 34), not the 800
+/// points a view not measured assumes, and the frame after makes no more.
+#[test]
+fn a_low_viewport_makes_half_a_page_of_reach_without_a_scroll() {
+    let (mut core, mut screen) = start_switch_in(400.0, [rows_patch(5), bench_patch(30)]);
+    press_on(&mut core, &screen, "id:switch");
+    pump_screen(&mut core, &mut screen);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    for k in [0, 20, 30] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} after the frames"
+        );
+    }
+    for k in [45, 60, 95] {
+        assert!(
+            !has_line(&screen, &bench_line(0, k)),
+            "line {k} after the frames: the reach is half a page, no scroll made more"
+        );
+    }
+}
+
+/// A view that mounts 900 points tall (45 rows, 41 assumed before the
+/// layout): the rows made first fit the measure, its reach is planned for
+/// it, and the frame after makes no more than that.
+#[test]
+fn a_tall_viewport_makes_half_a_page_of_reach_without_a_scroll() {
+    let (mut core, mut screen, host) = open_bench(900.0);
+    assert!(core.component_event(
+        host,
+        nsh_core::EventKind::Press,
+        &nsh_core::EventPayload::None
+    ));
+    pump_screen(&mut core, &mut screen);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    for k in [0, 50, 65] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} after the frames"
+        );
+    }
+    for k in [90, 100, 110] {
+        assert!(
+            !has_line(&screen, &bench_line(0, k)),
+            "line {k} after the frames: the reach is half a page, no scroll made more"
+        );
+    }
+}
+
+/// A long file scrolled a little and back, then a patch of 90 rows: the
+/// first frame makes the rows the window made kept (more than the 65 a
+/// window made anew reaches), and the next frame keeps them all.
+#[test]
+fn a_switch_to_a_shorter_file_keeps_its_rows_on_the_next_frame() {
+    let (mut core, mut screen) = start_switch([bench_patch(30), rows_patch(90)]);
+    for target in ["id:near", "id:top"] {
+        press_on(&mut core, &screen, target);
+        pump_screen(&mut core, &mut screen);
+        next_frame_screen(&mut core, &mut screen);
+    }
+    press_on(&mut core, &screen, "id:switch");
+    pump_screen(&mut core, &mut screen);
+    let shown = |screen: &Screen| -> Vec<usize> {
+        (0..90)
+            .filter(|k| has_line(screen, &format!("short line {k:02}")))
+            .collect()
+    };
+    let kept = shown(&screen);
+    assert!(kept.len() > 65, "the first commit made {} rows", kept.len());
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    let after = shown(&screen);
+    assert!(
+        kept.iter().all(|k| after.contains(k)),
+        "the frames dropped rows: {kept:?} then {after:?}"
+    );
+}
+
+/// A patch of a plain file of `rows` context lines and a Rust file after it.
+fn plain_then_rust_patch(rows: usize) -> String {
+    let mut body = String::new();
+    for k in 0..rows {
+        if k % 10 == 5 {
+            body.push_str(&format!("-old line {k:02}\n+plain line {k:02}\n"));
+        } else {
+            body.push_str(&format!(" plain line {k:02}\n"));
+        }
+    }
+    format!(
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,{rows} +1,{rows} @@\n{body}\
+diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1,3 +1,3 @@\n fn main() {{\n-    let a = 1;\n+    let a: u32 = 2;\n }}\n"
+    )
+}
+
+/// The distinct colors of the runs of the line whose text is `line`.
+fn line_colors(screen: &Screen, line: &str) -> Option<usize> {
+    let text = screen.layout_nodes().into_iter().find_map(|node| {
+        if node.hidden {
+            return None;
+        }
+        let text = node.text?.text;
+        (text.text.trim() == line).then_some(text)
+    })?;
+    let mut colors: Vec<_> = text
+        .spans
+        .iter()
+        .map(|s| format!("{:?}", s.style.color))
+        .collect();
+    colors.sort();
+    colors.dedup();
+    Some(colors.len())
+}
+
+/// The rows of the plain file and the height the view starts with: the
+/// engine runs on its own thread, so not a thread local. Tests that set it
+/// hold `HIGHLIGHT_LOCK`.
+static HIGHLIGHT_CASE: std::sync::Mutex<(usize, f32)> = std::sync::Mutex::new((0, 0.0));
+static HIGHLIGHT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A view of [`plain_then_rust_patch`]: `id:grow` makes it 1200 points tall.
+#[component]
+fn HighlightApp() -> impl IntoElement {
+    let (rows, start) = *HIGHLIGHT_CASE.lock().unwrap();
+    let height = signal(start);
+    view()
+        .w(px(800.0))
+        .h(px(1300.0))
+        .child(
+            view().w(px(800.0)).h(move || px(height.get())).child(
+                diff_view()
+                    .patch(plain_then_rust_patch(rows))
+                    .layout(DiffLayout::Unified)
+                    .size_full(),
+            ),
+        )
+        .child(
+            view()
+                .test_id("grow")
+                .w(px(20.0))
+                .h(px(20.0))
+                .on_press(move || height.set(1200.0)),
+        )
+}
+
+fn start_highlight(rows: usize, height: f32) -> Headless {
+    *HIGHLIGHT_CASE.lock().unwrap() = (rows, height);
+    let config = EngineConfig {
+        viewport: Size::new(px(800.0), px(1300.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<HighlightApp>())
+    };
+    Headless::start(config).expect("the engine starts")
+}
+
+/// Waits up to 3 s for the Rust file's first line to get its colors; whether
+/// it has them.
+fn rust_line_highlighted(app: &mut Headless) -> bool {
+    for _ in 0..30 {
+        app.wait(std::time::Duration::from_millis(100)).unwrap();
+        if line_colors(app.screen(), "fn main() {").is_some_and(|n| n > 1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A second file that the reach after the first frame brings in (the first
+/// highlight job ended before it, with the rows in view only) is
+/// highlighted without a scroll.
+#[test]
+fn a_file_the_reach_brings_in_is_highlighted_without_a_scroll() {
+    let _case = HIGHLIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start_highlight(50, 800.0);
+    assert!(
+        rust_line_highlighted(&mut app),
+        "the Rust file the reach made is not highlighted"
+    );
+}
+
+/// A second file a taller viewport shows is highlighted without a scroll.
+#[test]
+fn a_file_a_taller_viewport_shows_is_highlighted_without_a_scroll() {
+    let _case = HIGHLIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = start_highlight(55, 400.0);
+    app.wait(std::time::Duration::from_millis(500)).unwrap();
+    assert!(
+        line_colors(app.screen(), "fn main() {").is_none(),
+        "the Rust file is out of the low viewport's reach"
+    );
+    app.press("id:grow").unwrap();
+    assert!(
+        rust_line_highlighted(&mut app),
+        "the Rust file the taller viewport shows is not highlighted"
     );
 }

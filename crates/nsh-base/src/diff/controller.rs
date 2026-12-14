@@ -982,6 +982,9 @@ pub(crate) struct Dv {
     pub(crate) nav: Rc<Cell<Option<super::review::Nav>>>,
     /// The rows made last.
     rows_window: crate::window::RowWindow,
+    /// The rows last returned: the ones made, which a new patch's first
+    /// frame keeps where they touch its rows.
+    rows_made: Rc<Cell<(usize, usize)>>,
     /// A new patch shows: its first frame makes the rows in view, a short
     /// lead and the rows made before that touch them; the reach around them
     /// follows on the next frame.
@@ -1037,6 +1040,7 @@ impl Dv {
             hscroll_x: Rc::default(),
             nav: Rc::default(),
             rows_window: Default::default(),
+            rows_made: Rc::default(),
             first_frame: Rc::default(),
             first_rows: Rc::default(),
             pending_jump: Rc::default(),
@@ -1065,6 +1069,9 @@ impl Dv {
             dv.first_frame.set(false);
             if dv.reach_moves() {
                 dv.reach.update(|r| *r += 1);
+                // Rows the reach made may be a file the highlight of the
+                // first rows left out.
+                dv.schedule_highlight();
             }
         });
     }
@@ -1217,14 +1224,16 @@ impl Dv {
         let inset = self.content_inset();
         let scroll = self.content_scroll_y.get();
         let measured = self.viewport.get().height;
+        // The viewport's height, or 40 rows before it is measured.
+        let height = if measured > Points::ZERO {
+            measured
+        } else {
+            lh * 40.0
+        };
+        let count = st.geometry.rows();
         if self.first_frame.get() {
             // The offset the new rows allow: the scroll view still reports
             // the last content's, which a shorter one may not reach.
-            let height = if measured > Points::ZERO {
-                measured
-            } else {
-                lh * 40.0
-            };
             let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
             let y = (scroll.min(end) - inset.top).max(Points::ZERO);
             let visible = st.geometry.range(y, height, 0);
@@ -1233,15 +1242,22 @@ impl Dv {
                 .as_ref()
                 .filter(|r| r.start <= visible.start && visible.end <= r.end)
             {
+                // The viewport measured fits the rows made: the reach is
+                // planned for it, as the rows made the next frame need.
+                self.rows_window.reach_opening(&visible, count, rows);
                 return rows.clone();
             }
-            let rows = self.rows_window.opening(visible, st.geometry.rows());
+            let (start, end) = self.rows_made.get();
+            let rows = self.rows_window.opening(visible, count, start..end);
+            self.rows_made.set((rows.start, rows.end));
             *made = Some(rows.clone());
             return rows;
         }
         let y = (scroll - inset.top).max(Points::ZERO);
-        let visible = st.geometry.range(y, measured.max(lh * 40.0), 0);
-        self.rows_window.rows(visible, st.geometry.rows())
+        let visible = st.geometry.range(y, height, 0);
+        let rows = self.rows_window.rows(visible, count);
+        self.rows_made.set((rows.start, rows.end));
+        rows
     }
 
     // The ref.

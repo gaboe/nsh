@@ -108,7 +108,12 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
             scroll_dv.jump_pending();
         })
         .on_layout(move |b: &Bounds<Points>| {
+            // Rows the taller viewport shows, their highlight not yet made.
+            let taller = b.size.height > layout_dv.viewport.get_untracked().height;
             layout_dv.viewport.set(b.size);
+            if taller {
+                layout_dv.schedule_highlight();
+            }
             layout_dv.jump_pending();
         })
         .child(

@@ -96,7 +96,10 @@ one for `unified`), each a gutter of line numbers (two columns in `unified`: old
 `Scroll` of the text, and over them the separators and the app's hunk actions. Only the rows in view are made, plus half
 a viewport (at least 16 rows) on each side, with at least 40 rows' height before the viewport is known, in a window
 that stays put while it covers the rows in view (`RowWindow`, as the `Editor`'s); `each` keeps the rows that stay in
-it. A row's text is one `Text` of spans per wrapped line: runs of one syntax token and one inline state
+it. A new patch makes less at first: its first frame has the rows in view, a lead of 8 rows on each side and the rows
+made before it where they touch these (`RowWindow::opening`); the reach of half a page and a margin on each side
+follows in the commit after the next frame (`reach_after_next_frame`), planned for the viewport as measured, and the
+rest of the full reach is made when the first scroll leaves that one (about 1 ms). A row's text is one `Text` of spans per wrapped line: runs of one syntax token and one inline state
 (`controller::spans`). Widths and rows are measured in the font as drawn: the app's `fontSize` and `lineHeight` grown by
 the user's text size (`fontScale`), as the core grows every text's (`controller::drawn_font`; the view's styles keep the
 app's values, which the core grows). An unwrapped line is one line, clipped where its side ends, so a text the platform
