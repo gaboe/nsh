@@ -1052,7 +1052,6 @@ impl Dv {
         let dv = self.clone();
         self.spawn(async move {
             next_frame().await;
-            dv.rows_window.reset();
             dv.first_frame.set(false);
             dv.rev.update(|r| *r += 1);
         });

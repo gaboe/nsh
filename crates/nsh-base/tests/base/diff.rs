@@ -2343,7 +2343,8 @@ thread_local! {
 }
 
 /// A unified DiffView of the screen's size: a press on `id:switch` shows
-/// the other of `SWITCH_PATCHES`, one on `id:scroll` scrolls to 3000.
+/// the other of `SWITCH_PATCHES`, one on `id:scroll` scrolls to 3000, one on
+/// `id:forth` to 3400.
 #[component]
 fn SwitchBench() -> impl IntoElement {
     let step = signal(0usize);
@@ -2364,6 +2365,11 @@ fn SwitchBench() -> impl IntoElement {
         .child(button("scroll").on_press(move || {
             if let Some(api) = dv.api::<DiffViewApi>() {
                 api.set_scroll_offset(point(px(0.0), px(3000.0)));
+            }
+        }))
+        .child(button("forth").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(3400.0)));
             }
         }))
 }
@@ -2518,6 +2524,15 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
             "line {k} before the frame"
         );
     }
+    // The tasks ran once, the frame not yet: the reach waits for it.
+    core.run_component_tasks();
+    pump_screen(&mut core, &mut screen);
+    for k in [60, 95] {
+        assert!(
+            !has_line(&screen, &bench_line(0, k)),
+            "line {k} after the tasks ran, before the frame"
+        );
+    }
     // One frame later: the reach.
     next_frame_screen(&mut core, &mut screen);
     for k in [0, 48, 60, 95] {
@@ -2558,6 +2573,37 @@ fn a_switch_to_a_shorter_file_makes_all_its_rows_in_the_first_commit() {
             "row {k} in the first commit"
         );
     }
+}
+
+/// A scroll down, further down, then back up leaves a window wider than a
+/// new one: a switch to another long file at that offset keeps all of its
+/// rows, in the first commit and on the next frame (the next frame does not
+/// forget the window and drop rows the platform may still scroll to).
+#[test]
+fn a_switch_keeps_the_window_a_scroll_back_made_on_the_next_frame() {
+    let (old, changed) = (bench_line(1, 70), "        a changed line");
+    let other = bench_patch(30).replace(old.as_str(), changed);
+    let (mut core, mut screen) = start_switch([bench_patch(30), other]);
+    for target in ["id:scroll", "id:forth", "id:scroll"] {
+        press_on(&mut core, &screen, target);
+        pump_screen(&mut core, &mut screen);
+        next_frame_screen(&mut core, &mut screen);
+    }
+    let made = screen.texts().len();
+    press_on(&mut core, &screen, "id:switch");
+    let first = pump_screen(&mut core, &mut screen);
+    assert_eq!(first.1, 0, "the first commit destroys no view");
+    let kept = screen.texts().len();
+    assert!(
+        kept >= made,
+        "the first commit keeps the rows: {kept} of {made}"
+    );
+    let frame = next_frame_screen(&mut core, &mut screen);
+    assert_eq!(frame.1, 0, "the next frame destroys no view");
+    assert!(
+        screen.texts().len() >= kept,
+        "the next frame keeps the rows"
+    );
 }
 
 /// Two long files, one line apart, at the same offset: the rows in view
