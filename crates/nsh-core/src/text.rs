@@ -2330,6 +2330,12 @@ pub(crate) struct MeasureCache {
     /// How many text measurements the node or this cache held
     /// ([`crate::WorkCounts::text_cache_hits`]).
     pub(crate) hits: u64,
+    /// How many texts were prepared for typesetting where this cache was at
+    /// hand ([`crate::WorkCounts::text_prepares`]).
+    pub(crate) prepares: u64,
+    /// How many final layouts [`MeasureCache::laid_out`] gave
+    /// ([`crate::WorkCounts::text_layout_shared`]).
+    pub(crate) laid_shared: u64,
     /// Whether the text engine's work is timed (`Core::set_phase_timing`).
     pub(crate) timing: bool,
     /// The text engine's time since the last commit phase took it, while
@@ -2354,6 +2360,8 @@ impl Default for MeasureCache {
             lines: Vec::new(),
             measures: 0,
             hits: 0,
+            prepares: 0,
+            laid_shared: 0,
             timing: false,
             typeset: std::time::Duration::ZERO,
             prepared_layouts: Vec::new(),
@@ -2512,9 +2520,11 @@ impl MeasureCache {
     pub(crate) fn laid_out(&mut self, layout_hash: u64, size: Size<Points>) -> Option<TextLayout> {
         let key = Self::laid_key(layout_hash, size);
         if let Some(layout) = self.laid.get(&key) {
+            self.laid_shared += 1;
             return Some(layout.clone());
         }
         let layout = self.laid_previous.remove(&key)?;
+        self.laid_shared += 1;
         self.insert_laid_key(key, layout.clone());
         Some(layout)
     }

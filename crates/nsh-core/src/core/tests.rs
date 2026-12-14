@@ -2523,6 +2523,87 @@ fn texts_with_the_same_content_share_one_layout_where_colors_are_drawn_from_the_
     }
 }
 
+/// A list of fixed-box texts whose strings move to another row each tick
+/// (a sorted table), beside a ticker that shows other strings every tick: a
+/// string that showed before is neither prepared nor typeset again, wherever
+/// it goes, though the ticker's layouts push the rows' out of the cache.
+#[test]
+fn strings_moving_to_another_row_are_not_prepared_again() {
+    let mut c = Core::new(
+        FakeEngine {
+            colors_at_draw: true,
+            ..FakeEngine::default()
+        },
+        size_pt(320.0, 480.0),
+    );
+    const ROWS: u32 = 20;
+    const TICKER: u32 = 130;
+    let string = |n: u32| format!("row-{n:02}");
+    let boxed = |id: u32, text: &str| {
+        let mut ops = text_block(id, text);
+        ops.push(style_op(
+            id,
+            &[
+                ("width", StyleValue::Number(120.0)),
+                ("height", StyleValue::Number(16.0)),
+            ],
+        ));
+        ops.push(class_op(id, "whitespace-nowrap"));
+        ops
+    };
+    let mut ops = Vec::new();
+    for row in 0..ROWS {
+        ops.extend(boxed(10 + row * 2, &string(row)));
+    }
+    for slot in 0..TICKER {
+        ops.extend(boxed(1000 + slot * 2, "tick"));
+    }
+    apply(&mut c, ops);
+    c.commit().unwrap();
+    // Four ticks of the ticker: 520 layouts no row shows, more than the
+    // layout cache keeps in both its generations.
+    for tick in 0..4 {
+        apply(
+            &mut c,
+            (0..TICKER)
+                .map(|slot| Op::SetText {
+                    id: 1001 + slot * 2,
+                    text: format!("tick-{tick}-{slot}"),
+                })
+                .collect(),
+        );
+        c.commit().unwrap();
+    }
+    let before = c.work_counts();
+    apply(
+        &mut c,
+        (0..ROWS)
+            .map(|row| Op::SetText {
+                id: 11 + row * 2,
+                text: string((row + 1) % ROWS),
+            })
+            .collect(),
+    );
+    c.commit().unwrap();
+    let work = c.work_counts().since(before);
+    assert_eq!(work.text_prepares, 0, "no string is prepared again");
+    assert_eq!(
+        work.text_layout_shared, ROWS as u64,
+        "each layout is shared"
+    );
+    // A string no row showed before is prepared once.
+    let before = c.work_counts();
+    apply(
+        &mut c,
+        vec![Op::SetText {
+            id: 11,
+            text: "brand new".into(),
+        }],
+    );
+    c.commit().unwrap();
+    assert_eq!(c.work_counts().since(before).text_prepares, 1);
+}
+
 #[test]
 fn a_text_that_shows_an_earlier_content_again_is_not_typeset_again() {
     let mut c = Core::new(
@@ -60802,6 +60883,7 @@ fn only_the_same_lines_at_the_left_keep_their_layout() {
             content: rect(0.0, 0.0, 100.0, 32.0),
             layout: TextLayout(Arc::new(())),
             text: cx.text.clone(),
+            shared: None,
         };
         keeps_lines(&cx, &laid, size_pt(to, height))
     };
