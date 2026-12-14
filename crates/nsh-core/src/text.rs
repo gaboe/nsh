@@ -2368,7 +2368,7 @@ impl MeasureCache {
     const LINES: usize = 32;
     /// The most final layouts per generation ([`MeasureCache::laid_out`]):
     /// a layout holds its lines, so fewer than sizes are kept.
-    const LAYOUTS: usize = 256;
+    const LAYOUTS: usize = 512;
     /// Retained capacity ceiling for [`Self::prepared_layouts`] between
     /// commits so a large initial mount does not keep a large scratch buffer.
     pub(crate) const PREPARED_SCRATCH_CAP: usize = 256;
