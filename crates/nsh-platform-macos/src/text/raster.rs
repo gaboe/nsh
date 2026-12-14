@@ -818,7 +818,7 @@ impl<'a> Atlas<'a> {
             // Stepped widths and heights, for the pool to reuse.
             let height = (height.div_ceil(ATLAS_STEP) * ATLAS_STEP).min(ATLAS_HEIGHT);
             let surface = (jobs.len() > 1)
-                .then(|| POOL.take(atlas_width, height))
+                .then(|| POOL.take(atlas_width, height, Taker::Atlas))
                 .flatten();
             log::debug!(
                 "text raster atlas: {} items -> {}x{} (max_w={}, est_area={})",
@@ -1054,7 +1054,11 @@ impl Job<'_> {
         // faults its pages in again, which cost more than its painting. The
         // picture is the surface's top left `w` × `h`, shown through
         // `contentsRect` as an atlas place is.
-        let surface = POOL.take(stepped(w, SURFACE_STEP_X), stepped(h, ATLAS_STEP))?;
+        let surface = POOL.take(
+            stepped(w, SURFACE_STEP_X),
+            stepped(h, ATLAS_STEP),
+            Taker::Text,
+        )?;
         let (sw, sh) = (surface.width(), surface.height());
         // SAFETY: the surface is this thread's alone (new, or a pooled one
         // nothing else holds or shows, see [`Pool::take`]): locked for
@@ -1261,6 +1265,39 @@ struct PoolState {
     clock: u64,
 }
 
+/// Who takes a pooled surface: the atlas of a batch, or a single text's own.
+#[derive(Clone, Copy)]
+enum Taker {
+    Atlas = 0,
+    Text = 1,
+}
+
+/// Bench counts, test builds only: surfaces made per [`Taker`], and pooled
+/// surfaces let go.
+#[cfg(test)]
+static MADE: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+#[cfg(test)]
+static FREED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+fn count_made(by: Taker) {
+    MADE[by as usize].fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(not(test))]
+fn count_made(_: Taker) {}
+
+#[cfg(test)]
+fn count_freed() {
+    FREED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(not(test))]
+fn count_freed() {}
+
 struct Pooled {
     surface: CFRetained<IOSurfaceRef>,
     used: u64,
@@ -1273,6 +1310,12 @@ struct Pooled {
 // SAFETY: IOSurfaces are shared between threads (and processes); the pool
 // hands one out only while nothing else holds it.
 unsafe impl Send for Pooled {}
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        count_freed();
+    }
+}
 
 impl Pooled {
     /// Whether nothing but the pool holds it, in this process (a layer's
@@ -1395,7 +1438,7 @@ impl Pool {
     /// threads all take surfaces at once. While a window is resized every
     /// text's size is new, so each take makes one: made under the lock,
     /// the threads would wait on each other's and paint in turn.
-    fn take(&self, w: usize, h: usize) -> Option<CFRetained<IOSurfaceRef>> {
+    fn take(&self, w: usize, h: usize, by: Taker) -> Option<CFRetained<IOSurfaceRef>> {
         let Ok(mut pool) = self.state.lock() else {
             return surface(w, h);
         };
@@ -1414,6 +1457,7 @@ impl Pool {
         }
         drop(pool);
         let surface = surface(w, h)?;
+        count_made(by);
         let Ok(mut pool) = self.state.lock() else {
             return Some(surface);
         };
@@ -1578,8 +1622,9 @@ mod tests {
     use objc2_quartz_core::CALayer;
 
     use super::{
-        super::CoreTextEngine, ATLAS_GAP, ATLAS_STEP, MOVE_AGE, POOL, Place, Pool, QUIET, RETRIES,
-        Raster, Rasters, SURFACE_STEP_X, State, prerender, stepped, surface_key,
+        super::CoreTextEngine, ATLAS_GAP, ATLAS_STEP, FREED, MADE, MOVE_AGE, POOL, Place, Pool,
+        QUIET, RETRIES, Raster, Rasters, SURFACE_STEP_X, State, Taker, prerender, stepped,
+        surface_key,
     };
 
     /// What the probe layer paints.
@@ -2562,23 +2607,135 @@ mod tests {
         );
     }
 
+    /// A label of gtop's kind: one line, its value new every tick.
+    fn ticking_item(engine: &CoreTextEngine, id: u32, tick: u32) -> (MountItem, Size<Points>) {
+        let value = format!("{:.1} %", ((id * 7 + tick * 3) % 1000) as f32 / 10.0);
+        let mut text = AttributedText::default();
+        let style = ResolvedTextStyle {
+            font_size: Points(13.0),
+            line_height: Points(16.0),
+            ..ResolvedTextStyle::default()
+        };
+        text.push(&value, style);
+        let text = Arc::new(text);
+        let prepared = engine.prepare(&text);
+        let size = engine.measure(&prepared, None);
+        let layout = engine.layout(&prepared, size);
+        let item = MountItem::Text {
+            id,
+            text,
+            layout,
+            content: Bounds::new(Point::default(), size),
+        };
+        (item, size)
+    }
+
+    /// The process's minor page faults so far.
+    fn minor_faults() -> i64 {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: getrusage writes the structure it is given.
+        assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);
+        usage.ru_minflt as i64
+    }
+
+    /// One tick of [`ticking_labels_bench`].
+    struct TickCount {
+        us: f64,
+        atlas: u64,
+        text: u64,
+        freed: u64,
+        faults: i64,
+    }
+
+    /// Paints 300 labels whose values change every tick, as gtop's numbers
+    /// do, and prints each tick's paint time, surfaces made and let go, and
+    /// minor page faults. `BENCH_TICKS` sets the ticks (default 60); the
+    /// first five are warm-up. `cargo test -p nsh-platform-macos --lib
+    /// --release ticking_labels_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "ticking labels timing benchmark"]
+    fn ticking_labels_bench() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let engine = CoreTextEngine::default();
+        let ticks: u32 = std::env::var("BENCH_TICKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
+        assert!(ticks > 5, "BENCH_TICKS must exceed the 5 warm-up ticks");
+        let n: u32 = 300;
+        let mut state = State::default();
+        let mut shown: Option<Rasters> = None;
+        let mut rows = Vec::new();
+        for tick in 0..ticks {
+            let mut batch = MountBatch { items: Vec::new() };
+            for i in 0..n {
+                let (item, size) = ticking_item(&engine, 10_000 + i, tick);
+                let MountItem::Text { id, .. } = &item else {
+                    unreachable!()
+                };
+                let frame = MountItem::Frame {
+                    id: *id,
+                    frame: Bounds::new(Point::default(), size),
+                };
+                batch.items.push(frame);
+                batch.items.push(item);
+            }
+            let made = [MADE[0].load(SeqCst), MADE[1].load(SeqCst)];
+            let freed = FREED.load(SeqCst);
+            let faults = minor_faults();
+            let t = std::time::Instant::now();
+            let rasters = prerender(&batch, 2.0, &mut state);
+            let us = t.elapsed().as_secs_f64() * 1e6;
+            let row = TickCount {
+                us,
+                atlas: MADE[0].load(SeqCst) - made[0],
+                text: MADE[1].load(SeqCst) - made[1],
+                freed: FREED.load(SeqCst) - freed,
+                faults: minor_faults() - faults,
+            };
+            println!(
+                "tick {tick:3}: paint {us:9.1} us, surfaces made atlas {} text {}, freed {}, minor faults {}",
+                row.atlas, row.text, row.freed, row.faults
+            );
+            rows.push(row);
+            assert_eq!(rasters.0.len(), n as usize);
+            shown = Some(rasters);
+        }
+        drop(shown);
+        let warm = &rows[5..];
+        let mut us: Vec<f64> = warm.iter().map(|r| r.us).collect();
+        us.sort_by(f64::total_cmp);
+        let at = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+        println!(
+            "ticking {n} labels x {} warm ticks: paint p50 {:.1} us p95 {:.1} us max {:.1} us; surfaces made atlas {} text {}, freed {}; minor faults {}",
+            warm.len(),
+            at(0.5),
+            at(0.95),
+            at(1.0),
+            warm.iter().map(|r| r.atlas).sum::<u64>(),
+            warm.iter().map(|r| r.text).sum::<u64>(),
+            warm.iter().map(|r| r.freed).sum::<u64>(),
+            warm.iter().map(|r| r.faults).sum::<i64>(),
+        );
+    }
+
     #[test]
     fn a_surface_nothing_holds_is_painted_again() {
         // Sizes no other test uses, so the shared pool is this test's.
         let (w, h) = (37, 23);
-        let first = POOL.take(w, h).unwrap();
-        let held = POOL.take(w, h).unwrap();
+        let first = POOL.take(w, h, Taker::Text).unwrap();
+        let held = POOL.take(w, h, Taker::Text).unwrap();
         // One still held (as by a raster or a layer's contents) is not
         // handed out again.
         assert!(!std::ptr::eq(&*first, &*held));
         let ptr: *const IOSurfaceRef = &*first;
         drop(first);
-        let again = POOL.take(w, h).unwrap();
+        let again = POOL.take(w, h, Taker::Text).unwrap();
         assert!(std::ptr::eq(&*again, ptr));
         assert_eq!((again.width(), again.height()), (w, h));
         drop(held);
         // Another size never gets it.
-        let other = POOL.take(w + 1, h).unwrap();
+        let other = POOL.take(w + 1, h, Taker::Text).unwrap();
         assert!(!std::ptr::eq(&*other, ptr));
     }
 
@@ -2622,8 +2779,8 @@ mod tests {
     fn a_surface_nothing_shows_is_volatile_until_painted_again() {
         let pool = Pool::new();
         let (w, h) = (40, 20);
-        let shown = pool.take(w, h).unwrap();
-        let freed = pool.take(w, h).unwrap();
+        let shown = pool.take(w, h, Taker::Text).unwrap();
+        let freed = pool.take(w, h, Taker::Text).unwrap();
         let ptr: *const IOSurfaceRef = &*freed;
         drop(freed);
         pool.collect(0, true);
@@ -2635,7 +2792,7 @@ mod tests {
             IOSurfacePurgeabilityState::PurgeableNonVolatile
         );
         // Taken again, it is the app's to paint into.
-        let again = pool.take(w, h).unwrap();
+        let again = pool.take(w, h, Taker::Text).unwrap();
         assert!(std::ptr::eq(&*again, ptr));
         assert_eq!(
             purgeability(&again),
@@ -2646,7 +2803,7 @@ mod tests {
     #[test]
     fn a_surface_the_window_server_still_shows_is_not_volatile() {
         let pool = Pool::new();
-        let surface = pool.take(40, 21).unwrap();
+        let surface = pool.take(40, 21, Taker::Text).unwrap();
         let ptr: *const IOSurfaceRef = &*surface;
         // As the window server does while it shows a layer's contents
         // after the layer let go of them.
@@ -2667,7 +2824,7 @@ mod tests {
         // Nothing kept, nothing to collect.
         pool.batch(ms(0), |delay| due.push(delay));
         assert!(due.is_empty());
-        let shown = pool.take(40, 22).unwrap();
+        let shown = pool.take(40, 22, Taker::Text).unwrap();
         let ptr: *const IOSurfaceRef = &*shown;
         pool.batch(ms(0), |delay| due.push(delay));
         assert_eq!(due, [QUIET]);
@@ -2686,7 +2843,7 @@ mod tests {
         pool.batch(ms(2000), |delay| due.push(delay));
         assert_eq!(due, [QUIET, Duration::from_millis(400)]);
         // Painted into again, it is to be collected again.
-        let again = pool.take(40, 22).unwrap();
+        let again = pool.take(40, 22, Taker::Text).unwrap();
         assert!(std::ptr::eq(&*again, ptr));
         pool.batch(ms(2100), |delay| due.push(delay));
         assert_eq!(due, [QUIET, Duration::from_millis(400), QUIET]);
@@ -2698,8 +2855,8 @@ mod tests {
         let pool = Pool::new();
         let mut due = Vec::new();
         // A ticking label's surface, and a closed tab's that nothing shows.
-        let label = pool.take(40, 23).unwrap();
-        let old = pool.take(40, 24).unwrap();
+        let label = pool.take(40, 23, Taker::Text).unwrap();
+        let old = pool.take(40, 24, Taker::Text).unwrap();
         let ptr: *const IOSurfaceRef = &*old;
         drop(old);
         // The label repaints every 400ms: the batches never keep quiet for
@@ -2736,7 +2893,7 @@ mod tests {
         let ms = |ms: u64| ms * 1_000_000;
         let pool = Pool::new();
         let mut due = Vec::new();
-        let surface = pool.take(40, 25).unwrap();
+        let surface = pool.take(40, 25, Taker::Text).unwrap();
         let ptr: *const IOSurfaceRef = &*surface;
         pool.batch(ms(0), |delay| due.push(delay));
         assert_eq!(due, [QUIET]);
@@ -2758,7 +2915,7 @@ mod tests {
         let ms = |ms: u64| ms * 1_000_000;
         let pool = Pool::new();
         let mut due = Vec::new();
-        let surface = pool.take(40, 26).unwrap();
+        let surface = pool.take(40, 26, Taker::Text).unwrap();
         let ptr: *const IOSurfaceRef = &*surface;
         pool.batch(ms(0), |delay| due.push(delay));
         surface.increment_use_count();
@@ -2779,8 +2936,8 @@ mod tests {
     #[test]
     fn trim_idle_marks_free_surfaces_volatile_without_touching_in_use_ones() {
         let pool = Pool::new();
-        let in_use = pool.take(40, 27).unwrap();
-        let idle = pool.take(40, 28).unwrap();
+        let in_use = pool.take(40, 27, Taker::Text).unwrap();
+        let idle = pool.take(40, 28, Taker::Text).unwrap();
         let idle_ptr: *const IOSurfaceRef = &*idle;
         let in_use_ptr: *const IOSurfaceRef = &*in_use;
         drop(idle);
