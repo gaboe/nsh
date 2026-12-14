@@ -979,6 +979,9 @@ pub(crate) struct Dv {
     pub(crate) nav: Rc<Cell<Option<super::review::Nav>>>,
     /// The rows made last.
     rows_window: crate::window::RowWindow,
+    /// A new patch shows: its first frame makes the rows in view only, the
+    /// reach around them follows on the next frame.
+    first_frame: Rc<Cell<bool>>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
@@ -1025,6 +1028,7 @@ impl Dv {
             hscroll_x: Rc::default(),
             nav: Rc::default(),
             rows_window: Default::default(),
+            first_frame: Rc::default(),
             pending_jump: Rc::default(),
         };
         dv.follow_props();
@@ -1036,6 +1040,20 @@ impl Dv {
     fn bump(&self) {
         self.geo_pending.set(false);
         self.rev.update(|r| *r += 1);
+    }
+
+    /// A new patch makes only the rows in view in its first commit and
+    /// the reach around them in the commit after the next frame.
+    fn reach_after_next_frame(&self) {
+        if self.first_frame.replace(true) {
+            return;
+        }
+        let dv = self.clone();
+        self.spawn(async move {
+            next_frame().await;
+            dv.first_frame.set(false);
+            dv.rev.update(|r| *r += 1);
+        });
     }
 
     /// Keeps the parser and its task alive through prop and view updates.
@@ -1090,8 +1108,9 @@ impl Dv {
             let patch_text = dv.props.patch.get();
             let language = dv.props.language.get();
             let ignore_whitespace = dv.props.ignore_whitespace.get();
-            let (model_changed, syntax_changed) = {
+            let (model_changed, syntax_changed, opened) = {
                 let mut st = dv.st.borrow_mut();
+                let mut opened = false;
                 let (model_changed, syntax_changed) = match (old, new, patch_text) {
                     (None, None, Some(text)) => {
                         let joined = files::join(
@@ -1103,6 +1122,7 @@ impl Dv {
                         let syntax_changed =
                             st.set_syntax(languages::resolve(name.as_deref().unwrap_or("")).1);
                         st.set_patch(joined, ignore_whitespace);
+                        opened = true;
                         (true, syntax_changed)
                     }
                     (old, new, _) => {
@@ -1119,9 +1139,12 @@ impl Dv {
                 if model_changed {
                     st.relayout(&dv.props);
                 }
-                (model_changed, syntax_changed)
+                (model_changed, syntax_changed, opened)
             };
             if model_changed {
+                if opened {
+                    dv.reach_after_next_frame();
+                }
                 dv.bump();
                 untracked(|| dv.texts_changed());
             } else if syntax_changed {
@@ -1172,6 +1195,10 @@ impl Dv {
         let y = (self.content_scroll_y.get() - self.content_inset().top).max(Points::ZERO);
         let height = self.viewport.get().height.max(lh * 40.0);
         let visible = st.geometry.range(y, height, 0);
+        if self.first_frame.get() {
+            self.rows_window.reset();
+            return visible;
+        }
         self.rows_window.rows(visible, st.geometry.rows())
     }
 

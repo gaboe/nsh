@@ -82,6 +82,12 @@ impl RowWindow {
         }
     }
 
+    /// Forgets the window made last: the next one is made anew, as for a
+    /// view just opened.
+    pub(crate) fn reset(&self) {
+        self.window.set(Window::default());
+    }
+
     /// The rows to make with `visible` of `count` rows in view: the
     /// previous window while it covers them with half a viewport to spare
     /// (and as far as the scroll goes in the next few of its steps), else
