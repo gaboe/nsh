@@ -2399,6 +2399,26 @@ fn SwitchBench() -> impl IntoElement {
                 api.set_scroll_offset(point(px(0.0), px(40.0)));
             }
         }))
+        .child(button("at800").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(800.0)));
+            }
+        }))
+        .child(button("at1600").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(1600.0)));
+            }
+        }))
+        .child(button("at2400").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(2400.0)));
+            }
+        }))
+        .child(button("drag").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(840.0)));
+            }
+        }))
         .child(button("top").on_press(move || {
             if let Some(api) = dv.api::<DiffViewApi>() {
                 api.set_scroll_offset(point(px(0.0), px(0.0)));
@@ -2559,8 +2579,8 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     // reach the components: what they make is counted after it.
     screen.apply(&core.commit().expect("the first commit"));
     let first_commit = core.work_counts();
-    pump_screen(&mut core, &mut screen);
     let in_view = core.work_counts().since(before).mount_items;
+    pump_screen(&mut core, &mut screen);
     // The first commit: the rows in view (41 of 20 points in 820) and a
     // lead of 8 below them, not the reach.
     for k in [0, 20, 40, 47] {
@@ -2716,7 +2736,12 @@ fn frame_batch_moves(
         .items
         .iter()
         .filter(|i| matches!(i, MountItem::Frame { id, .. } if !created.contains(id)))
-        .count();
+        .count()
+        + batch
+            .items
+            .iter()
+            .filter(|i| matches!(i, MountItem::Delete { .. }))
+            .count();
     screen.apply(&batch);
     pump_screen(core, screen);
     (created.len(), moved)
@@ -2915,9 +2940,9 @@ fn open_bench(
     (core, screen, host)
 }
 
-/// A view measured 400 points tall (20 rows) shows another patch: its reach
-/// is half a page and a margin past those rows (to row 34), not the 800
-/// points a view not measured assumes, and the frame after makes no more.
+/// A view measured 400 points tall shows another patch: its reach is that of
+/// a view of 40 rows (the steady rule), no more than a view never opened this
+/// way, and the frames after make no more.
 #[test]
 fn a_low_viewport_makes_half_a_page_of_reach_without_a_scroll() {
     let (mut core, mut screen) = start_switch_in(400.0, [rows_patch(5), bench_patch(30)]);
@@ -2926,16 +2951,16 @@ fn a_low_viewport_makes_half_a_page_of_reach_without_a_scroll() {
     for _ in 0..3 {
         next_frame_screen(&mut core, &mut screen);
     }
-    for k in [0, 20, 30] {
+    for k in [0, 20, 30, 45] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} after the frames"
         );
     }
-    for k in [45, 60, 95] {
+    for k in [75, 95] {
         assert!(
             !has_line(&screen, &bench_line(0, k)),
-            "line {k} after the frames: the reach is half a page, no scroll made more"
+            "line {k} after the frames: no scroll made more"
         );
     }
 }
@@ -3103,7 +3128,7 @@ fn a_file_the_reach_brings_in_is_highlighted_without_a_scroll() {
 #[test]
 fn a_file_a_taller_viewport_shows_is_highlighted_without_a_scroll() {
     let _case = HIGHLIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = start_highlight(55, 400.0);
+    let mut app = start_highlight(70, 400.0);
     app.wait(std::time::Duration::from_millis(500)).unwrap();
     assert!(
         line_colors(app.screen(), "fn main() {").is_none(),
@@ -3113,5 +3138,124 @@ fn a_file_a_taller_viewport_shows_is_highlighted_without_a_scroll() {
     assert!(
         rust_line_highlighted(&mut app),
         "the Rust file the taller viewport shows is not highlighted"
+    );
+}
+
+/// A view measured 400 points tall (the steady rule: 40 rows at least) after
+/// a patch opened and a short scroll: the rows a drag to 840 points shows
+/// are made before it lands, as a view that never opened a patch makes them.
+#[test]
+fn a_low_viewport_makes_the_rows_a_drag_after_a_short_scroll_shows() {
+    let (mut core, mut screen) = start_switch_in(400.0, [rows_patch(5), bench_patch(30)]);
+    press_on(&mut core, &screen, "id:switch");
+    pump_screen(&mut core, &mut screen);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    press_on(&mut core, &screen, "id:near");
+    pump_screen(&mut core, &mut screen);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    // Row 61 at 20 points a row is line 56 or so; the drag lands at 840.
+    for k in [50, 56, 60] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} made before the drag lands"
+        );
+    }
+}
+
+/// A scroll down by 800 points three times, then a switch to another long
+/// patch at that offset: the next frame keeps the rows the first frame kept
+/// (more than the window at rest holds).
+#[test]
+fn a_switch_after_fast_scrolls_keeps_the_rows_on_the_next_frame() {
+    let (old, changed) = (bench_line(1, 70), "        a changed line");
+    let other = bench_patch(30).replace(old.as_str(), changed);
+    let (mut core, mut screen) = start_switch([bench_patch(30), other]);
+    for target in [
+        "id:at800",
+        "id:at1600",
+        "id:at2400",
+        "id:forth",
+        "id:scroll",
+        "id:forth",
+    ] {
+        press_on(&mut core, &screen, target);
+        pump_screen(&mut core, &mut screen);
+    }
+    let before_switch = screen.texts().len();
+    press_on(&mut core, &screen, "id:switch");
+    let first = pump_screen(&mut core, &mut screen);
+    assert_eq!(first.1, 0, "the first commit destroys no view");
+    let kept = screen.texts().len();
+    assert!(
+        kept >= before_switch,
+        "the first commit keeps the rows: {kept} of {before_switch}"
+    );
+    for _ in 0..3 {
+        let frame = next_frame_screen(&mut core, &mut screen);
+        assert_eq!(frame.1, 0, "a frame destroys no view");
+    }
+    assert!(
+        screen.texts().len() >= kept,
+        "the frames dropped rows: {} of {kept}",
+        screen.texts().len()
+    );
+}
+
+/// A view of long lines at a narrow width, wrapping: widening it unwraps
+/// them, and the Rust file after them comes into the rows made.
+#[component]
+fn WrapApp() -> impl IntoElement {
+    let (rows, _) = *HIGHLIGHT_CASE.lock().unwrap();
+    let width = signal(300.0f32);
+    view()
+        .w(px(1600.0))
+        .h(px(1300.0))
+        .child(
+            view().w(move || px(width.get())).h(px(400.0)).child(
+                diff_view()
+                    .patch(plain_then_rust_patch_long(rows))
+                    .layout(DiffLayout::Unified)
+                    .soft_wrap(true)
+                    .size_full(),
+            ),
+        )
+        .child(
+            view()
+                .test_id("widen")
+                .w(px(20.0))
+                .h(px(20.0))
+                .on_press(move || width.set(1500.0)),
+        )
+}
+
+/// [`plain_then_rust_patch` with lines of 120 characters.
+fn plain_then_rust_patch_long(rows: usize) -> String {
+    plain_then_rust_patch(rows).replace("plain line", &format!("plain line {}", "w".repeat(120)))
+}
+
+/// A width change that unwraps the lines makes new rows without a scroll or a
+/// height change: the file they bring in is highlighted all the same.
+#[test]
+fn a_file_a_wider_view_shows_is_highlighted_without_a_scroll() {
+    let _case = HIGHLIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    *HIGHLIGHT_CASE.lock().unwrap() = (60, 400.0);
+    let config = EngineConfig {
+        viewport: Size::new(px(1600.0), px(1300.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<WrapApp>())
+    };
+    let mut app = Headless::start(config).expect("the engine starts");
+    app.wait(std::time::Duration::from_millis(500)).unwrap();
+    assert!(
+        line_colors(app.screen(), "fn main() {").is_none(),
+        "the Rust file is out of the narrow view's rows"
+    );
+    app.press("id:widen").unwrap();
+    assert!(
+        rust_line_highlighted(&mut app),
+        "the Rust file the wider view shows is not highlighted"
     );
 }

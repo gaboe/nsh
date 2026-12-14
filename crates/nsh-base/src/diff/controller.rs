@@ -989,10 +989,6 @@ pub(crate) struct Dv {
     /// lead and the rows made before that touch them; the reach around them
     /// follows on the next frame.
     first_frame: Rc<Cell<bool>>,
-    /// The rows the first frame made, which the reach must change to
-    /// render again. The viewport measured after that frame's first layout
-    /// moves the rows in view by a row or so; rows already made keep.
-    first_rows: Rc<RefCell<Option<Range<usize>>>>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
@@ -1042,7 +1038,6 @@ impl Dv {
             rows_window: Default::default(),
             rows_made: Rc::default(),
             first_frame: Rc::default(),
-            first_rows: Rc::default(),
             pending_jump: Rc::default(),
         };
         dv.follow_props();
@@ -1059,7 +1054,6 @@ impl Dv {
     /// A new patch makes the rows in view first and the reach around them
     /// in the commit after the next frame.
     fn reach_after_next_frame(&self) {
-        *self.first_rows.borrow_mut() = None;
         if self.first_frame.replace(true) {
             return;
         }
@@ -1067,20 +1061,39 @@ impl Dv {
         self.spawn(async move {
             next_frame().await;
             dv.first_frame.set(false);
-            if dv.reach_moves() {
-                dv.reach.update(|r| *r += 1);
-                // Rows the reach made may be a file the highlight of the
-                // first rows left out.
-                dv.schedule_highlight();
-            }
+            dv.settle_reach();
         });
     }
 
-    /// Whether the rows in view now differ from the first frame's: the view
-    /// renders again only then, as a frame that changes no rows is no change.
-    fn reach_moves(&self) -> bool {
-        let moved = untracked(|| self.visible_rows());
-        self.first_rows.borrow().as_ref() != Some(&moved)
+    /// Plans the reach of the patch just shown for the viewport as measured,
+    /// around the rows its first frame made. The view renders again only
+    /// when that changes the rows, as a frame that changes none is no change.
+    fn settle_reach(&self) {
+        let (start, end) = self.rows_made.get();
+        let (visible, count) = self.steady_rows_in_view();
+        self.rows_window.settle(&visible, count, &(start..end));
+        if untracked(|| self.visible_rows()) != (start..end) {
+            self.reach.update(|r| *r += 1);
+        }
+    }
+
+    /// The rows in view and the rows there are: the viewport's height, or
+    /// 40 rows when it is shorter or not measured.
+    fn steady_rows_in_view(&self) -> (Range<usize>, usize) {
+        let st = self.st.borrow();
+        let lh = st.font.line_height.max(px(1.0));
+        let y = (self.content_scroll_y.get() - self.content_inset().top).max(Points::ZERO);
+        let height = self.viewport.get().height.max(lh * 40.0);
+        (st.geometry.range(y, height, 0), st.geometry.rows())
+    }
+
+    /// Takes the rows returned as the rows made. A highlight is due when they
+    /// grow: the rows may be a file the highlight left out.
+    fn made(&self, rows: &Range<usize>) {
+        let (start, end) = self.rows_made.replace((rows.start, rows.end));
+        if rows.start < start || end < rows.end {
+            self.schedule_highlight();
+        }
     }
 
     /// Keeps the parser and its task alive through prop and view updates.
@@ -1219,45 +1232,39 @@ impl Dv {
     /// The rows in view, and a few around them.
     pub(crate) fn visible_rows(&self) -> Range<usize> {
         self.geo.get();
+        let rows = if self.first_frame.get() {
+            self.opening_rows()
+        } else {
+            let (visible, count) = self.steady_rows_in_view();
+            self.rows_window.rows(visible, count)
+        };
+        self.made(&rows);
+        rows
+    }
+
+    /// The rows a new patch's first frame makes: those in view for the
+    /// viewport as measured (40 rows before it is), and the rows made before
+    /// where they touch them.
+    fn opening_rows(&self) -> Range<usize> {
         let st = self.st.borrow();
         let lh = st.font.line_height.max(px(1.0));
         let inset = self.content_inset();
-        let scroll = self.content_scroll_y.get();
         let measured = self.viewport.get().height;
-        // The viewport's height, or 40 rows before it is measured.
         let height = if measured > Points::ZERO {
             measured
         } else {
             lh * 40.0
         };
-        let count = st.geometry.rows();
-        if self.first_frame.get() {
-            // The offset the new rows allow: the scroll view still reports
-            // the last content's, which a shorter one may not reach.
-            let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
-            let y = (scroll.min(end) - inset.top).max(Points::ZERO);
-            let visible = st.geometry.range(y, height, 0);
-            let mut made = self.first_rows.borrow_mut();
-            if let Some(rows) = made
-                .as_ref()
-                .filter(|r| r.start <= visible.start && visible.end <= r.end)
-            {
-                // The viewport measured fits the rows made: the reach is
-                // planned for it, as the rows made the next frame need.
-                self.rows_window.reach_opening(&visible, count, rows);
-                return rows.clone();
-            }
-            let (start, end) = self.rows_made.get();
-            let rows = self.rows_window.opening(visible, count, start..end);
-            self.rows_made.set((rows.start, rows.end));
-            *made = Some(rows.clone());
-            return rows;
-        }
-        let y = (scroll - inset.top).max(Points::ZERO);
-        let visible = st.geometry.range(y, height, 0);
-        let rows = self.rows_window.rows(visible, count);
-        self.rows_made.set((rows.start, rows.end));
-        rows
+        // The offset the new rows allow: the scroll view still reports the
+        // last content's, which a shorter one may not reach.
+        let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
+        let y = (self.content_scroll_y.get().min(end) - inset.top).max(Points::ZERO);
+        let (start, made_end) = self.rows_made.get();
+        crate::window::opening_rows(
+            st.geometry.range(y, height, 0),
+            st.geometry.rows(),
+            start..made_end,
+        )
     }
 
     // The ref.
