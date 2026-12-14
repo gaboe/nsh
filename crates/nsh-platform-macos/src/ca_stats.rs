@@ -14,8 +14,11 @@
 //! - `frame`: `setFrame`, `setBounds` and `setPosition` on a layer.
 //! - `contents`, `opacity`, `bg`: `setContents`, `setOpacity` and
 //!   `setBackgroundColor` on a layer.
-//! - `commits`: explicit `CATransaction` commits (`surface::quiet`). The
-//!   implicit transactions Core Animation commits itself are not counted.
+//! - `commits`: `surface::quiet` calls, nested ones too. The implicit
+//!   transactions Core Animation commits itself are not counted.
+//! - `top`: the transactions committed to the render server, none inside
+//!   another: the outermost `quiet` calls, or with `NSH_ONE_COMMIT=1` the
+//!   turn transactions the run loop commits before it waits.
 //! - `layers`, `opaque`: the layers in the surface's root layer tree and how
 //!   many are opaque, walked once per line.
 //!
@@ -44,6 +47,7 @@ static CONTENTS: AtomicU64 = AtomicU64::new(0);
 static OPACITY: AtomicU64 = AtomicU64::new(0);
 static BG: AtomicU64 = AtomicU64::new(0);
 static COMMITS: AtomicU64 = AtomicU64::new(0);
+static TOP: AtomicU64 = AtomicU64::new(0);
 /// When the last line was printed; `None` until the first frame.
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -71,12 +75,20 @@ pub(crate) fn draw(layer: &CALayer) {
     PX.fetch_add(px as u64, Relaxed);
 }
 
-/// One commit of an explicit transaction (`surface::quiet`).
-pub(crate) fn commit() {
+/// One `surface::quiet` call ended; `top`: it was a transaction of its own.
+pub(crate) fn commit(top: bool) {
     count(&COMMITS);
+    if top {
+        count(&TOP);
+    }
     if on() {
         tick(None);
     }
+}
+
+/// One turn transaction committed (`NSH_ONE_COMMIT=1`).
+pub(crate) fn turn_commit() {
+    count(&TOP);
 }
 
 /// Prints the counts since the last line once a second, with the layer census
@@ -104,7 +116,7 @@ pub(crate) fn tick(view: Option<&NSView>) {
     let (layers, opaque) = *census_now;
     drop(census_now);
     let line = format!(
-        "ca-stats draws={} px={} needs={} frame={} contents={} opacity={} bg={} commits={} layers={} opaque={}",
+        "ca-stats draws={} px={} needs={} frame={} contents={} opacity={} bg={} commits={} top={} layers={} opaque={}",
         DRAWS.swap(0, Relaxed),
         PX.swap(0, Relaxed),
         NEEDS.swap(0, Relaxed),
@@ -113,6 +125,7 @@ pub(crate) fn tick(view: Option<&NSView>) {
         OPACITY.swap(0, Relaxed),
         BG.swap(0, Relaxed),
         COMMITS.swap(0, Relaxed),
+        TOP.swap(0, Relaxed),
         layers,
         opaque,
     );
@@ -121,7 +134,7 @@ pub(crate) fn tick(view: Option<&NSView>) {
 
 fn reset() {
     for counter in [
-        &DRAWS, &PX, &NEEDS, &FRAME, &CONTENTS, &OPACITY, &BG, &COMMITS,
+        &DRAWS, &PX, &NEEDS, &FRAME, &CONTENTS, &OPACITY, &BG, &COMMITS, &TOP,
     ] {
         counter.store(0, Relaxed);
     }
@@ -150,6 +163,11 @@ fn walk(layer: &CALayer, layers: &mut u64, opaque: &mut u64) {
 
 /// The `CALayer` setters that count. Each does what the setter of the same
 /// name does, and counts one of its kind first while [`on`] is set.
+///
+/// A setter writes only a change: a layer that already holds the value is
+/// left alone, as each write is a property Core Animation records and
+/// commits. Not the contents: setting an object again, an IOSurface changed
+/// in place, shows what changed. A clear of empty contents is skipped.
 pub(crate) trait CountedLayer {
     fn counted_set_frame(&self, frame: CGRect);
     fn counted_set_bounds(&self, bounds: CGRect);
@@ -168,31 +186,50 @@ pub(crate) trait CountedLayer {
 
 impl CountedLayer for CALayer {
     fn counted_set_frame(&self, frame: CGRect) {
+        if self.frame() == frame {
+            return;
+        }
         count(&FRAME);
         self.setFrame(frame);
     }
 
     fn counted_set_bounds(&self, bounds: CGRect) {
+        if self.bounds() == bounds {
+            return;
+        }
         count(&FRAME);
         self.setBounds(bounds);
     }
 
     fn counted_set_position(&self, position: CGPoint) {
+        if self.position() == position {
+            return;
+        }
         count(&FRAME);
         self.setPosition(position);
     }
 
     fn counted_set_opacity(&self, opacity: f32) {
+        if self.opacity() == opacity {
+            return;
+        }
         count(&OPACITY);
         self.setOpacity(opacity);
     }
 
     fn counted_set_background_color(&self, color: Option<&CGColor>) {
+        if CGColor::equal_to_color(self.backgroundColor().as_deref(), color) {
+            return;
+        }
         count(&BG);
         self.setBackgroundColor(color);
     }
 
     unsafe fn counted_set_contents(&self, contents: Option<&AnyObject>) {
+        // SAFETY: a getter on the main thread.
+        if contents.is_none() && unsafe { self.contents() }.is_none() {
+            return;
+        }
         count(&CONTENTS);
         // SAFETY: the caller upholds `setContents`'s contract.
         unsafe { self.setContents(contents) };

@@ -41,12 +41,13 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use block2::RcBlock;
 use crossbeam_channel::{Receiver, Sender};
 use dispatch2::{DispatchQueue, DispatchQueueGlobalPriority, GlobalQueueIdentifier};
 use nsh_core::{EventKind, EventPayload, MountBatch, MountItem, NodeId, Points, ROOT_ID, Size};
@@ -56,6 +57,9 @@ use nsh_engine::{
 };
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
+};
+use objc2_core_foundation::{
+    CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol};
 use objc2_quartz_core::{CADisplayLink, CATransaction};
@@ -1840,15 +1844,90 @@ pub(crate) fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
     }
 }
 
+thread_local! {
+    /// How many `quiet` calls are open on this thread.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Whether the run-loop turn's transaction is open (`NSH_ONE_COMMIT=1`).
+    static TURN_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// Whether this thread's run loop has the observer that ends the turn.
+    static TURN_OBSERVED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether all the changes of one run-loop turn share one transaction:
+/// `NSH_ONE_COMMIT=1`, read once, on the main thread only.
+fn one_commit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NSH_ONE_COMMIT").is_ok_and(|v| v == "1"))
+        && MainThreadMarker::new().is_some()
+}
+
 /// Runs `f` with Core Animation's implicit animations off: layers change
 /// at once, as the core said (animations are explicit).
+///
+/// Each outermost call is one commit to the render server. With
+/// `NSH_ONE_COMMIT=1` the calls of a run-loop turn share one transaction
+/// instead, committed when the run loop is about to wait ([`end_turn`]).
 pub(crate) fn quiet<R>(f: impl FnOnce() -> R) -> R {
+    if one_commit() {
+        open_turn();
+        let r = f();
+        crate::ca_stats::commit(false);
+        return r;
+    }
+    let top = DEPTH.get() == 0;
+    DEPTH.set(DEPTH.get() + 1);
     CATransaction::begin();
     CATransaction::setDisableActions(true);
     let r = f();
     CATransaction::commit();
-    crate::ca_stats::commit();
+    DEPTH.set(DEPTH.get() - 1);
+    crate::ca_stats::commit(top);
     r
+}
+
+/// Opens the transaction of this run-loop turn unless it is open, with the
+/// implicit animations off. The run loop commits it before it waits.
+fn open_turn() {
+    if TURN_OPEN.replace(true) {
+        return;
+    }
+    if !TURN_OBSERVED.replace(true) {
+        let block = RcBlock::new(|_: *mut CFRunLoopObserver, _: CFRunLoopActivity| end_turn());
+        // SAFETY: the block runs on the main thread, where it was made; the
+        // run loop retains the observer and the block.
+        let observer = unsafe {
+            CFRunLoopObserver::with_handler(
+                None,
+                CFRunLoopActivity::BeforeWaiting.0,
+                true,
+                // Before Core Animation's own observer (2_000_000).
+                0,
+                Some(&*block),
+            )
+        };
+        if let (Some(run_loop), Some(observer)) = (CFRunLoop::current(), observer) {
+            // SAFETY: an immutable constant of Core Foundation.
+            run_loop.add_observer(Some(&observer), unsafe { kCFRunLoopCommonModes });
+        }
+    }
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+}
+
+/// Commits the transaction of this run-loop turn, if one is open.
+fn end_turn() {
+    if TURN_OPEN.replace(false) {
+        CATransaction::commit();
+        crate::ca_stats::turn_commit();
+    }
+}
+
+/// Makes every change so far reach the render server, as
+/// `CATransaction::flush` does for the implicit transaction.
+#[cfg(feature = "dev")]
+pub(crate) fn flush() {
+    end_turn();
+    CATransaction::flush();
 }
 
 /// How many milliseconds the timer that keeps deadline `at` waits

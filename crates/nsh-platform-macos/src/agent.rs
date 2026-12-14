@@ -712,7 +712,7 @@ impl Native for MacNative {
     fn screenshot(&self) -> Result<Vec<u8>, String> {
         // The window server shows a commit a frame or two after it is
         // made: let it show the last one before taking its picture.
-        self.on_main(|_, _| objc2_quartz_core::CATransaction::flush());
+        self.on_main(|_, _| crate::surface::flush());
         std::thread::sleep(PRESENT);
         self.on_window(shown(self.target()), |_, window| synth::shot(window))
             .unwrap_or_else(|| Err("the window is gone".into()))
@@ -769,7 +769,7 @@ impl Native for MacNative {
     fn window_screenshot(&self, window: NodeId) -> Result<Vec<u8>, String> {
         // As with the main window: the window server shows a commit a
         // frame or two after it is made.
-        self.on_main(|_, _| objc2_quartz_core::CATransaction::flush());
+        self.on_main(|_, _| crate::surface::flush());
         std::thread::sleep(PRESENT);
         self.on_main(move |surface, _| {
             let window =

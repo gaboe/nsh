@@ -518,12 +518,14 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
   "std",
+  "block2",
   "CFArray",
   "CFAttributedString",
   "CFCGTypes",
   "CFData",
   "CFDictionary",
   "CFNumber",
+  "CFRunLoop",
   "CFString",
   "CFURL",
 ] }
