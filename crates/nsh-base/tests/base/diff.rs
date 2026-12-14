@@ -2137,20 +2137,40 @@ fn DiffBench() -> impl IntoElement {
         .child(shown)
 }
 
+/// Delivers the frames that tasks wait for, committing after each, until
+/// none is awaited (a few at most). Returns the mount items those commits
+/// sent.
+fn pump_frames(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    phases: &mut Vec<nsh_core::CommitPhases>,
+) -> u64 {
+    let before = core.work_counts();
+    for _ in 0..8 {
+        core.run_component_tasks();
+        if !core.wants_frame() {
+            break;
+        }
+        core.run_frame(Instant::now());
+        pump_timed(core, phases);
+    }
+    core.work_counts().since(before).mount_items
+}
+
 /// Commits until none comes, as `pump` does, timing each commit and its
-/// phases. Returns the first commit's time and the phases of each commit
-/// that changed something.
+/// phases. Returns the first commit's time and its work, and the phases of
+/// each commit that changed something.
 fn pump_timed(
     core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
     phases: &mut Vec<nsh_core::CommitPhases>,
-) -> Option<Duration> {
+) -> Option<(Duration, nsh_core::WorkCounts)> {
     let mut events = Vec::new();
     let mut first = None;
     loop {
         let start = Instant::now();
+        let counts = core.work_counts();
         let batch = core.commit();
         if batch.is_some() {
-            first.get_or_insert(start.elapsed());
+            first.get_or_insert((start.elapsed(), core.work_counts().since(counts)));
             phases.push(core.take_commit_phases());
         }
         core.take_events(&mut events);
@@ -2225,18 +2245,25 @@ fn bench_diff_open_and_switch() {
                 &nsh_core::EventPayload::None
             ));
             let first = pump_timed(&mut core, &mut phases);
+            pump_frames(&mut core, &mut phases);
             let wall = start.elapsed();
             let work = core.work_counts().since(before);
             let to = if press % 2 == 0 { "to big" } else { "to small" };
             println!(
                 "{press:>3} {to:<9} {:>9.3} | {:>8.3} | {:>3} | {:>6} | {:>6} | {:>6}",
                 ms(wall),
-                first.map_or(0.0, ms),
+                first.map_or(0.0, |(time, _)| ms(time)),
                 work.commits,
                 work.mount_items,
                 work.layouts,
                 work.text_measures,
             );
+            if let Some((_, first)) = first {
+                println!(
+                    "      first commit: mount items {} layouts {} | open total: mount items {} layouts {}",
+                    first.mount_items, first.layouts, work.mount_items, work.layouts,
+                );
+            }
             for (j, p) in phases.iter().enumerate() {
                 println!(
                     "      commit {j}: apply {:.3} components {:.3} flush {:.3} layout {:.3} cull {:.3} lists {:.3} text {:.3} commands {:.3} mount {:.3}",
@@ -2276,4 +2303,45 @@ fn bench_diff_open_and_switch() {
             },
         );
     }
+}
+
+/// A new patch makes only the rows in view in its first commits; the reach
+/// around them comes with the next frame.
+#[test]
+fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
+    BENCH_MODE.set(BenchMode::Open);
+    let mut core =
+        nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
+    core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+    let first = core.commit().expect("the first frame");
+    let host = first
+        .items
+        .iter()
+        .find_map(|i| match i {
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child,
+                ..
+            } => Some(*child),
+            _ => None,
+        })
+        .expect("the root's host");
+    let mut phases = Vec::new();
+    pump_timed(&mut core, &mut phases);
+    pump_frames(&mut core, &mut phases);
+
+    let before = core.work_counts();
+    assert!(core.component_event(
+        host,
+        nsh_core::EventKind::Press,
+        &nsh_core::EventPayload::None
+    ));
+    pump_timed(&mut core, &mut phases);
+    let in_view = core.work_counts().since(before).mount_items;
+    let reach = pump_frames(&mut core, &mut phases);
+    assert!(in_view > 0, "the new patch shows at once");
+    assert!(
+        reach > 0,
+        "the reach follows on the next frame ({in_view} items before it)"
+    );
 }
