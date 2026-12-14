@@ -82,17 +82,13 @@ impl RowWindow {
         }
     }
 
-    /// Forgets the window made last: the next one is made anew, as for a
-    /// view just opened.
-    pub(crate) fn reset(&self) {
-        self.window.set(Window::default());
-    }
-
     /// The rows to make first for content just shown, with `visible` of
     /// `count` rows in view: those and half a reach around them, and the
     /// rows made last where they touch these (kept, they change in place;
     /// dropped now, they would be made again a frame later). The window is
-    /// left as it was: `reset` it for the reach to follow.
+    /// left as it was while those rows touch these, so the next `rows`
+    /// keeps what was made; else it is forgotten, and the next one is made
+    /// anew, as for a view just opened.
     pub(crate) fn opening(&self, visible: Range<usize>, count: usize) -> Range<usize> {
         let lead = MIN_AHEAD / 2;
         let start = visible.start.saturating_sub(lead).min(count);
@@ -102,6 +98,7 @@ impl RowWindow {
         if made.start < made.end && made.start <= end && start <= made.end {
             made.start.min(start)..made.end.max(end)
         } else {
+            self.window.set(Window::default());
             start..end
         }
     }
@@ -223,8 +220,20 @@ mod tests {
         // Rows made far from them do not: made again, they would be
         // changed for rows nobody sees.
         assert_eq!(w.opening(500..540, 1000), 492..548);
-        w.reset();
         assert_eq!(w.opening(100..140, 1000), 92..148);
+    }
+
+    #[test]
+    fn an_opening_leaves_the_rows_made_for_the_next_rows_to_keep() {
+        let w = RowWindow::default();
+        // Scrolled down, further down, back up: 0..200.
+        assert_eq!(w.rows(100..140, 1000), 80..200);
+        assert_eq!(w.rows(130..170, 1000), 110..270);
+        assert_eq!(w.rows(100..140, 1000), 0..200);
+        // Other content at the same rows, then the frame after: the rows
+        // made are still there, not the 80..200 of a window made anew.
+        assert_eq!(w.opening(100..140, 1000), 0..200);
+        assert_eq!(w.rows(100..140, 1000), 0..200);
     }
 
     #[test]
