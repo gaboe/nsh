@@ -2035,22 +2035,33 @@ fn a_content_sized_view_with_a_content_inset_has_no_stray_scroll_range() {
 
 // ---- D0: what opening and switching a patch costs, headless ----
 
+/// Line `k` of hunk `hunk` of [`bench_patch`].
+fn bench_line(hunk: usize, k: usize) -> String {
+    format!(
+        "        let v{} = self.load{}(&mut tx, id, Kind::K{}); // {}",
+        (hunk + k) % 16,
+        (hunk * 3 + k) % 16,
+        (hunk + k * 7) % 16,
+        k * 31 + hunk
+    )
+}
+
 /// A patch of `hunks` hunks of 100 lines each, shaped like gsource's bench
 /// fixture: in every ten lines a `-` pair and a `+` triple.
 fn bench_patch(hunks: usize) -> String {
+    bench_patch_from(0, hunks)
+}
+
+/// [`bench_patch`] with other lines, for another file: from the hunk
+/// numbered `first` on in the lines' text.
+fn bench_patch_from(first: usize, hunks: usize) -> String {
     let mut out = String::new();
     for hunk in 0..hunks {
         let start = 1 + hunk * 160;
         let (mut old, mut new) = (0, 0);
         let mut body = String::new();
         for k in 0..100 {
-            let line = format!(
-                "        let v{} = self.load{}(&mut tx, id, Kind::K{}); // {}",
-                (hunk + k) % 16,
-                (hunk * 3 + k) % 16,
-                (hunk + k * 7) % 16,
-                k * 31 + hunk
-            );
+            let line = bench_line(first + hunk, k);
             match k % 10 {
                 3 | 4 => {
                     body.push('-');
@@ -2083,6 +2094,8 @@ fn bench_patch(hunks: usize) -> String {
 enum BenchMode {
     Open,
     Switch,
+    /// One view whose patch changes between two long files, no row alike.
+    Files,
 }
 
 thread_local! {
@@ -2092,6 +2105,21 @@ thread_local! {
 static BENCH_SMALL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(1));
 static BENCH_MEDIUM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(30));
 static BENCH_HUGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(50));
+static BENCH_OTHER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| bench_patch_from(100, 30));
+
+/// One view whose `patch` follows `big`: `on` while it holds, else `off`.
+fn switching(
+    big: impl Fn() -> bool + 'static,
+    on: &'static std::sync::LazyLock<String>,
+    off: &'static std::sync::LazyLock<String>,
+) -> AnyElement {
+    diff_view()
+        .layout(DiffLayout::Unified)
+        .size_full()
+        .patch(move || SharedString::from(String::clone(if big() { on } else { off })))
+        .into_element()
+}
 
 /// Each press moves on one step: the odd steps show the big patch. Open
 /// mode wraps the view one level deeper for the big patch, so the tree
@@ -2120,16 +2148,8 @@ fn DiffBench() -> impl IntoElement {
                 )
             }
         }),
-        BenchMode::Switch => dynamic(move || {
-            diff_view()
-                .layout(DiffLayout::Unified)
-                .size_full()
-                .patch(if big() {
-                    BENCH_MEDIUM.clone()
-                } else {
-                    BENCH_SMALL.clone()
-                })
-        }),
+        BenchMode::Files => switching(big, &BENCH_MEDIUM, &BENCH_OTHER),
+        BenchMode::Switch => switching(big, &BENCH_MEDIUM, &BENCH_SMALL),
     };
     view()
         .size_full()
@@ -2179,19 +2199,27 @@ fn pump_timed(
         if events.is_empty() {
             return first;
         }
-        for event in events.drain(..) {
-            match event {
-                nsh_core::element::JsEvent::Event(id, kind, payload) => {
-                    core.component_event(id, kind, &payload);
-                }
-                nsh_core::element::JsEvent::LayoutListener {
-                    host,
-                    id,
-                    listener,
-                    frame,
-                } => core.component_layout(host, id, &listener, frame),
-                _ => {}
+        deliver(core, &mut events);
+    }
+}
+
+/// Hands the app's components the events `take_events` gave.
+fn deliver(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    events: &mut Vec<nsh_core::element::JsEvent>,
+) {
+    for event in events.drain(..) {
+        match event {
+            nsh_core::element::JsEvent::Event(id, kind, payload) => {
+                core.component_event(id, kind, &payload);
             }
+            nsh_core::element::JsEvent::LayoutListener {
+                host,
+                id,
+                listener,
+                frame,
+            } => core.component_layout(host, id, &listener, frame),
+            _ => {}
         }
     }
 }
@@ -2208,7 +2236,16 @@ fn pump_timed(
 #[ignore = "a benchmark; run it in release with --ignored --nocapture"]
 fn bench_diff_open_and_switch() {
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
-    for (mode, presses) in [(BenchMode::Open, 30), (BenchMode::Switch, 20)] {
+    for (mode, presses) in [
+        (BenchMode::Open, 30),
+        (BenchMode::Switch, 20),
+        (BenchMode::Files, 20),
+    ] {
+        let name = match mode {
+            BenchMode::Open => "open",
+            BenchMode::Switch => "switch",
+            BenchMode::Files => "files",
+        };
         BENCH_MODE.set(mode);
         let mut core =
             nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
@@ -2227,14 +2264,10 @@ fn bench_diff_open_and_switch() {
             })
             .expect("the root's host");
         pump_timed(&mut core, &mut Vec::new());
+        pump_frames(&mut core, &mut Vec::new());
         core.set_phase_timing(true);
         println!(
-            "{}: press | to last commit ms | first commit ms | commits | mount items | layouts | text measures",
-            if mode == BenchMode::Open {
-                "open"
-            } else {
-                "switch"
-            }
+            "{name}: press | to last commit ms | first commit ms | commits | mount items | layouts | text measures"
         );
         let (mut to_big, mut to_small) = (Vec::new(), Vec::new());
         for press in 0..presses {
@@ -2280,7 +2313,7 @@ fn bench_diff_open_and_switch() {
                     ms(p.mount),
                 );
             }
-            if mode == BenchMode::Switch || press % 2 == 0 {
+            if mode != BenchMode::Open || press % 2 == 0 {
                 to_big.push(wall);
             } else {
                 to_small.push(wall);
@@ -2291,12 +2324,7 @@ fn bench_diff_open_and_switch() {
             v.get(v.len() / 2).map_or(0.0, |d| ms(*d))
         };
         println!(
-            "median ms: {} {:.3}{}",
-            if mode == BenchMode::Open {
-                "open"
-            } else {
-                "switch"
-            },
+            "median ms: {name} {:.3}{}",
             median(to_big),
             if mode == BenchMode::Open {
                 format!(" | back to small {:.3}", median(to_small))
@@ -2307,15 +2335,152 @@ fn bench_diff_open_and_switch() {
     }
 }
 
-/// A new patch makes only the rows in view in its first commits; the reach
-/// around them comes with the next frame.
+thread_local! {
+    /// The two patches `SwitchBench` shows in turn.
+    static SWITCH_PATCHES: std::cell::RefCell<[String; 2]> = const {
+        std::cell::RefCell::new([String::new(), String::new()])
+    };
+}
+
+/// A unified DiffView of the screen's size: a press on `id:switch` shows
+/// the other of `SWITCH_PATCHES`, one on `id:scroll` scrolls to 3000.
+#[component]
+fn SwitchBench() -> impl IntoElement {
+    let step = signal(0usize);
+    let dv = component_ref::<DiffView>();
+    let button = |id: &str| view().test_id(id).absolute().w(px(20.0)).h(px(20.0));
+    view()
+        .size_full()
+        .child(
+            diff_view()
+                .layout(DiffLayout::Unified)
+                .size_full()
+                .patch(move || {
+                    SharedString::from(SWITCH_PATCHES.with(|p| p.borrow()[step.get() % 2].clone()))
+                })
+                .component_ref(&dv),
+        )
+        .child(button("switch").on_press(move || step.update(|n| *n += 1)))
+        .child(button("scroll").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(3000.0)));
+            }
+        }))
+}
+
+/// A headless core of 1280 x 820 showing `SwitchBench` of `patches`, its
+/// batches applied to a screen.
+fn start_switch(patches: [String; 2]) -> (nsh_core::Core<nsh_core::ApproxTextEngine>, Screen) {
+    SWITCH_PATCHES.with(|p| *p.borrow_mut() = patches);
+    let mut core =
+        nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
+    core.mount_root(&nsh_testing::windowed_root::<SwitchBench>());
+    let mut screen = Screen::default();
+    screen.apply(&core.commit().expect("the first frame"));
+    pump_screen(&mut core, &mut screen);
+    (core, screen)
+}
+
+/// Presses the view `selector` names.
+fn press_on(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &Screen,
+    selector: &str,
+) {
+    let id = screen
+        .press_target(selector)
+        .unwrap()
+        .expect("a view to press");
+    assert!(core.component_event(
+        id,
+        nsh_core::EventKind::Press,
+        &nsh_core::EventPayload::None
+    ));
+}
+
+/// Commits until none comes, applying each batch to `screen`. Returns the
+/// views those batches created and destroyed.
+fn pump_screen(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &mut Screen,
+) -> (usize, usize) {
+    let (mut created, mut destroyed) = (0, 0);
+    let mut events = Vec::new();
+    loop {
+        if let Some(batch) = core.commit() {
+            for item in &batch.items {
+                match item {
+                    MountItem::Create { .. } => created += 1,
+                    MountItem::Delete { .. } => destroyed += 1,
+                    _ => {}
+                }
+            }
+            screen.apply(&batch);
+        }
+        core.take_events(&mut events);
+        if events.is_empty() {
+            return (created, destroyed);
+        }
+        deliver(core, &mut events);
+    }
+}
+
+/// Delivers the next frame: what waits for it runs and commits, as the
+/// platform's frame then the engine's commit do. Returns the views the
+/// commits created and destroyed.
+fn next_frame_screen(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &mut Screen,
+) -> (usize, usize) {
+    core.run_component_tasks();
+    let before = pump_screen(core, screen);
+    core.run_frame(Instant::now());
+    core.run_component_tasks();
+    let after = pump_screen(core, screen);
+    (before.0 + after.0, before.1 + after.1)
+}
+
+/// Whether a text on screen contains `line`.
+fn has_line(screen: &Screen, line: &str) -> bool {
+    screen.texts().iter().any(|t| t.contains(line.trim()))
+}
+
+/// A patch of one hunk of 30 rows, in the shape of [`bench_patch`]'s.
+fn short_patch() -> String {
+    let mut body = String::new();
+    let (mut old, mut new) = (0, 0);
+    for k in 0..30 {
+        let sign = match k % 10 {
+            3 | 4 => {
+                old += 1;
+                '-'
+            }
+            5..=7 => {
+                new += 1;
+                '+'
+            }
+            _ => {
+                old += 1;
+                new += 1;
+                ' '
+            }
+        };
+        body.push_str(&format!("{sign}short line {k:02}\n"));
+    }
+    format!("@@ -1,{old} +1,{new} @@\n{body}")
+}
+
+/// A new patch makes the rows in view first, and the reach around them on
+/// the next frame.
 #[test]
 fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     BENCH_MODE.set(BenchMode::Open);
     let mut core =
         nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
     core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+    let mut screen = Screen::default();
     let first = core.commit().expect("the first frame");
+    screen.apply(&first);
     let host = first
         .items
         .iter()
@@ -2328,9 +2493,8 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
             _ => None,
         })
         .expect("the root's host");
-    let mut phases = Vec::new();
-    pump_timed(&mut core, &mut phases);
-    pump_frames(&mut core, &mut phases);
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
 
     let before = core.work_counts();
     assert!(core.component_event(
@@ -2338,19 +2502,81 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
         nsh_core::EventKind::Press,
         &nsh_core::EventPayload::None
     ));
-    pump_timed(&mut core, &mut phases);
+    pump_screen(&mut core, &mut screen);
     let in_view = core.work_counts().since(before).mount_items;
-    let reach = pump_frames(&mut core, &mut phases);
-    let open = in_view + reach;
-    assert!(in_view > 0, "the new patch shows at once");
-    // Without the first frame's window the first commit holds ~96% of the
-    // open's items (3067 of 3202); with it ~66% (2118 of 3230).
+    // The first commit: the rows in view (41 of 20 points in 820) and a
+    // lead of 8 below them, not the reach.
+    for k in [0, 20, 40, 48] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} before the frame"
+        );
+    }
+    for k in [60, 95] {
+        assert!(
+            !has_line(&screen, &bench_line(0, k)),
+            "line {k} before the frame"
+        );
+    }
+    // One frame later: the reach.
+    next_frame_screen(&mut core, &mut screen);
+    for k in [0, 48, 60, 95] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} after one frame"
+        );
+    }
+    assert!(!core.wants_frame(), "the reach took one frame");
+    // The work share, apart from which rows: the first commit holds ~70%
+    // of the open's items (2444 of 3465); without the first frame's
+    // range ~96%.
+    let open = core.work_counts().since(before).mount_items;
     assert!(
         in_view * 4 <= open * 3,
         "the first commit makes the rows in view only: {in_view} of {open} items"
     );
+}
+
+/// A shorter file after a deep scroll in a long one: the first commit
+/// makes every row it shows (30 of the 41 in view), not those the old
+/// offset reaches in it.
+#[test]
+fn a_switch_to_a_shorter_file_makes_all_its_rows_in_the_first_commit() {
+    let (mut core, mut screen) = start_switch([bench_patch(30), short_patch()]);
+    press_on(&mut core, &screen, "id:scroll");
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
     assert!(
-        reach > 0,
-        "the rows of the reach are mounted on the next frame ({in_view} items before it)"
+        has_line(&screen, &bench_line(0, 0)) == false,
+        "scrolled past the first rows"
     );
+    press_on(&mut core, &screen, "id:switch");
+    pump_screen(&mut core, &mut screen);
+    for k in 0..30 {
+        assert!(
+            has_line(&screen, &format!("short line {k:02}")),
+            "row {k} in the first commit"
+        );
+    }
+}
+
+/// Two long files, one line apart, at the same offset: the rows in view
+/// are changed in place, not destroyed and made again.
+#[test]
+fn a_switch_between_long_files_keeps_the_rows_made() {
+    let (old, changed) = (bench_line(1, 70), "        a changed line");
+    let other = bench_patch(30).replace(old.as_str(), changed);
+    let (mut core, mut screen) = start_switch([bench_patch(30), other]);
+    press_on(&mut core, &screen, "id:scroll");
+    pump_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    next_frame_screen(&mut core, &mut screen);
+    assert!(has_line(&screen, &old) && !has_line(&screen, changed));
+    press_on(&mut core, &screen, "id:switch");
+    let first = pump_screen(&mut core, &mut screen);
+    assert!(has_line(&screen, changed) && !has_line(&screen, &old));
+    let frame = next_frame_screen(&mut core, &mut screen);
+    // The line that changed shows its new text in the view it had.
+    assert_eq!(first, (0, 0), "the first commit makes and destroys no view");
+    assert_eq!(frame, (0, 0), "the next frame makes none again");
 }
