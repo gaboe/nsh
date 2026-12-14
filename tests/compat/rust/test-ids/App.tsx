@@ -9,7 +9,7 @@ mount(() => (
     <View testID="clear" class="px-4 py-2" onPress={() => name.set("")}>
       <Text>Clear</Text>
     </View>
-    <View testID="again" class="px-4 py-2" onPress={() => name.set("again")}>
+    <View testID="restore" class="px-4 py-2" onPress={() => name.set("again")}>
       <Text>Again</Text>
     </View>
     <View testID="rename" class="px-4 py-2" onPress={() => name.set("renamed")}>
