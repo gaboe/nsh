@@ -389,13 +389,20 @@ fn gutter_row(
     let place = row_place(&dv, row, column, HoverPart::Gutter);
     let tint_el = selected_tint(&dv, row, column);
     let press_dv = dv.clone();
+    // The tint is a view of its own, made only while the row has one. A tint
+    // that changed the place's own background relaid the place's number
+    // boxes on each switch (`a_switch_to_the_big_patch_lays_out_no_more_than_the_base`).
+    let tint_color = computed(move || {
+        gutter_cell
+            .get()
+            .and_then(|((tint, _), _)| line_tint(props, tint))
+    });
     let place = place
-        .bg(move || {
-            gutter_cell
+        .child(dynamic(move || {
+            tint_color
                 .get()
-                .and_then(|((tint, _), _)| line_tint(props, tint))
-                .unwrap_or(AdaptiveColor::TRANSPARENT)
-        })
+                .map(|color| view().absolute().inset_0().bg(color))
+        }))
         .optional_test_id(move || -> Option<SharedString> {
             let ((tint, number), _) = gutter_cell.get()?;
             let named = match (column, tint) {

@@ -2626,3 +2626,50 @@ fn a_switch_between_long_files_keeps_the_rows_made() {
     assert_eq!(first, (0, 0), "the first commit makes and destroys no view");
     assert_eq!(frame, (0, 0), "the next frame makes none again");
 }
+
+/// A switch to the big patch lays out no more than the base did: its
+/// steady switch laid out 937 to 945 nodes there. A tint that restyled the
+/// row's place laid out 1097.
+#[test]
+fn a_switch_to_the_big_patch_lays_out_no_more_than_the_base() {
+    BENCH_MODE.set(BenchMode::Switch);
+    let mut core =
+        nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
+    core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+    let first = core.commit().expect("the first frame");
+    let host = first
+        .items
+        .iter()
+        .find_map(|i| match i {
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child,
+                ..
+            } => Some(*child),
+            _ => None,
+        })
+        .expect("the root's host");
+    pump_timed(&mut core, &mut Vec::new());
+    pump_frames(&mut core, &mut Vec::new());
+    let press = |core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>| {
+        assert!(core.component_event(
+            host,
+            nsh_core::EventKind::Press,
+            &nsh_core::EventPayload::None
+        ));
+        pump_timed(core, &mut Vec::new());
+        pump_frames(core, &mut Vec::new());
+    };
+    // Four presses warm the caches up; the fifth, to the big patch again,
+    // is the steady switch.
+    for _ in 0..4 {
+        press(&mut core);
+    }
+    let before = core.work_counts();
+    press(&mut core);
+    let layouts = core.work_counts().since(before).layouts;
+    assert!(
+        layouts <= 945,
+        "{layouts} layouts on a switch to the big patch, the base's steady switch lays out 937 to 945"
+    );
+}
