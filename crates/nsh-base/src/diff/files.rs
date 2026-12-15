@@ -327,7 +327,7 @@ fn append(joined: &mut String, text: &str) {
     }
 }
 
-fn status(file: &FilePatch) -> DiffFileStatus {
+fn status(file: &FilePatch<'_>) -> DiffFileStatus {
     match (&file.old_path, &file.new_path) {
         (None, Some(_)) => DiffFileStatus::Added,
         (Some(_), None) => DiffFileStatus::Deleted,

@@ -7,13 +7,13 @@
 
 /// One file of a unified diff (`git diff`, `diff -u`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct FilePatch {
+pub(crate) struct FilePatch<'a> {
     /// The file's path before (without git's `a/`); `None` for a file added (`/dev/null`).
     pub(crate) old_path: Option<String>,
     /// The file's path after (without git's `b/`); `None` for a file deleted (`/dev/null`).
     pub(crate) new_path: Option<String>,
     /// The changes, in order.
-    pub(crate) hunks: Vec<PatchHunk>,
+    pub(crate) hunks: Vec<PatchHunk<'a>>,
     /// A change of a binary file, whose lines git does not show (`Binary files … differ`, `GIT binary patch`).
     pub(crate) binary: bool,
     /// The file's mode before (`old mode`, `deleted file mode`), as git prints it ("100644").
@@ -30,7 +30,7 @@ pub(crate) struct FilePatch {
 
 /// One hunk of a [`FilePatch`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct PatchHunk {
+pub(crate) struct PatchHunk<'a> {
     /// The first old line, from 1, as in the header (the line before the hunk when `old_count` is 0).
     pub(crate) old_start: usize,
     /// How many old lines the hunk shows.
@@ -42,18 +42,18 @@ pub(crate) struct PatchHunk {
     /// The text after the second `@@` (the function the hunk is in), without the space before it.
     pub(crate) header: String,
     /// The lines, in order.
-    pub(crate) lines: Vec<PatchLine>,
+    pub(crate) lines: Vec<PatchLine<'a>>,
 }
 
 /// A line of a [`PatchHunk`], without its first character and its `\n`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PatchLine {
+pub(crate) enum PatchLine<'a> {
     /// A line of both files (` `).
-    Context(String),
+    Context(&'a str),
     /// A line of the new file only (`+`).
-    Added(String),
+    Added(&'a str),
     /// A line of the old file only (`-`).
-    Deleted(String),
+    Deleted(&'a str),
     /// `\ No newline at end of file`: the line before it ends its file(s) without a line break.
     NoNewline,
 }
@@ -61,7 +61,7 @@ pub(crate) enum PatchLine {
 /// Reads the files a unified diff changes, in order: those of `git diff` and `git format-patch` (renames, copies,
 /// modes, new, deleted and binary files; text before the first file, as a commit message, is skipped) and those of
 /// `diff -u`. Errors name the patch's line (from 1).
-pub(crate) fn parse_patch(text: &str) -> Result<Vec<FilePatch>, String> {
+pub(crate) fn parse_patch(text: &str) -> Result<Vec<FilePatch<'_>>, String> {
     let mut lines: Vec<&str> = text.split('\n').collect();
     if text.ends_with('\n') {
         lines.pop();
@@ -112,11 +112,13 @@ pub(crate) fn parse_patch(text: &str) -> Result<Vec<FilePatch>, String> {
             let header_line = i + 1;
             let mut hunk = hunk_header(line).map_err(|error| format!("line {}: {error}", i + 1))?;
             let (mut old_left, mut new_left) = (hunk.old_count, hunk.new_count);
+            hunk.lines
+                .reserve((old_left + new_left).min(lines.len() - i));
             while let Some(&next) = lines.get(i + 1) {
                 if old_left == 0 && new_left == 0 && !next.starts_with('\\') {
                     break;
                 }
-                let content = || next.get(1..).unwrap_or("").to_string();
+                let content = || next.get(1..).unwrap_or("");
                 let parsed = match next.as_bytes().first() {
                     Some(b'\\') => PatchLine::NoNewline,
                     Some(b'+') => PatchLine::Added(content()),
@@ -124,8 +126,8 @@ pub(crate) fn parse_patch(text: &str) -> Result<Vec<FilePatch>, String> {
                     Some(b' ') => PatchLine::Context(content()),
                     // A blank line of both files, whose space a tool
                     // stripped.
-                    None => PatchLine::Context(String::new()),
-                    Some(b'\r') if next == "\r" => PatchLine::Context(next.to_string()),
+                    None => PatchLine::Context(""),
+                    Some(b'\r') if next == "\r" => PatchLine::Context(next),
                     _ => return Err(format!("line {}: unexpected {next:?} in a hunk", i + 2)),
                 };
                 let (old, new) = match parsed {
@@ -154,7 +156,7 @@ pub(crate) fn parse_patch(text: &str) -> Result<Vec<FilePatch>, String> {
     Ok(files)
 }
 
-impl FilePatch {
+impl FilePatch<'_> {
     /// The old and new texts the hunks show (only the hunks' lines, in order: what a pull request's diff gives
     /// without the files), and for each hunk the line its lines start at in the files, from 0 (to number the lines
     /// as in the files): `(old_text, new_text, Vec<(old_first_line_in_file, new_first_line_in_file)>)`. A line
@@ -253,7 +255,7 @@ impl FilePatch {
             for line in &hunk.lines {
                 match line {
                     PatchLine::Context(text) | PatchLine::Deleted(text) => {
-                        if lines.get(at) != Some(&text.as_str()) {
+                        if lines.get(at) != Some(text) {
                             return Err(format!(
                                 "the hunk at old line {} does not match old line {}",
                                 hunk.old_start,
@@ -451,7 +453,7 @@ fn unquote(text: &str) -> Option<(String, &str)> {
 }
 
 /// Reads `@@ -a,b +c,d @@ header`.
-fn hunk_header(line: &str) -> Result<PatchHunk, String> {
+fn hunk_header(line: &str) -> Result<PatchHunk<'_>, String> {
     let malformed = || format!("malformed hunk header {line:?}");
     let body = line.strip_prefix("@@ ").ok_or_else(malformed)?;
     let end = body.find(" @@").ok_or_else(malformed)?;
@@ -484,16 +486,16 @@ fn hunk_header(line: &str) -> Result<PatchHunk, String> {
 mod tests {
     use super::*;
 
-    fn context(line: &str) -> PatchLine {
-        PatchLine::Context(line.to_string())
+    fn context(line: &str) -> PatchLine<'_> {
+        PatchLine::Context(line)
     }
-    fn added(line: &str) -> PatchLine {
-        PatchLine::Added(line.to_string())
+    fn added(line: &str) -> PatchLine<'_> {
+        PatchLine::Added(line)
     }
-    fn deleted(line: &str) -> PatchLine {
-        PatchLine::Deleted(line.to_string())
+    fn deleted(line: &str) -> PatchLine<'_> {
+        PatchLine::Deleted(line)
     }
-    fn one(patch: &str) -> FilePatch {
+    fn one(patch: &str) -> FilePatch<'_> {
         let mut files = parse_patch(patch).unwrap();
         assert_eq!(files.len(), 1, "{files:?}");
         files.remove(0)
