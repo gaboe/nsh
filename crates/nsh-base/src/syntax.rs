@@ -352,6 +352,8 @@ mod syntect_syntaxes {
             || is("support.macro")
             || is("support.type")
             || is("entity.name.tag")
+            // An attribute's name (C#'s `[Obsolete]`) names a type.
+            || is("variable.annotation")
         {
             Token::Built
         } else if is("keyword.operator") {
