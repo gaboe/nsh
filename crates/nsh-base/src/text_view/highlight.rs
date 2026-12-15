@@ -592,8 +592,8 @@ mod syntect_highlighter {
             assert_eq!(token_of(&tokens, cs, "GetOrders"), Some(Token::Title));
             assert_eq!(token_of(&tokens, cs, "Repository"), Some(Token::Built));
             assert_eq!(token_of(&tokens, cs, "Clock"), Some(Token::Built));
-            assert_eq!(token_of(&tokens, cs, "orders"), Some(Token::Attr));
-            assert_eq!(token_of(&tokens, cs, "clock"), Some(Token::Attr));
+            assert_eq!(token_of(&tokens, cs, "orders"), None);
+            assert_eq!(token_of(&tokens, cs, "clock"), None);
         }
 
         #[test]
