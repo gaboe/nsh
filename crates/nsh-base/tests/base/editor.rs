@@ -2281,3 +2281,108 @@ fn turning_soft_wrap_on_after_a_sideways_scroll_keeps_the_text_boxes_on_the_text
     app.press("id:wrap").unwrap();
     box_meets_row(&mut app, "line 0");
 }
+
+/// The text node of `text` and the row it is in: the view its text node is a child of.
+fn row_of<'a>(
+    nodes: &'a [nsh_testing::LayoutNode],
+    text: &str,
+) -> (&'a nsh_testing::LayoutNode, &'a nsh_testing::LayoutNode) {
+    let span = nodes
+        .iter()
+        .find(|n| n.text.as_ref().is_some_and(|t| &*t.text.text == text))
+        .unwrap_or_else(|| panic!("{text} is laid out"));
+    let row = nodes
+        .iter()
+        .find(|n| n.id == span.parent)
+        .expect("the row is laid out");
+    (span, row)
+}
+
+/// The selections drawn in a row: its views with a width, other than its text.
+fn selections_of<'a>(
+    nodes: &'a [nsh_testing::LayoutNode],
+    row: &nsh_testing::LayoutNode,
+    span: &nsh_testing::LayoutNode,
+) -> Vec<&'a nsh_testing::LayoutNode> {
+    nodes
+        .iter()
+        .filter(|n| {
+            n.parent == row.id && n.id != span.id && n.text.is_none() && n.bounds.size.width.0 > 0.0
+        })
+        .collect()
+}
+
+/// A selection over a row with a line decoration's ground is a child of that row: over the ground,
+/// under the text, and at the row's place. The ground of a changed line does not cover its selection.
+#[test]
+fn a_selection_is_drawn_over_the_ground_of_its_decorated_row_and_under_its_text() {
+    use nsh_base::editor::{EditorDecoration, EditorPosition, EditorRange};
+    use nsh_testing::DragOptions;
+
+    #[component]
+    fn Decorated() -> impl IntoElement {
+        let mut line = EditorDecoration::default();
+        line.range = EditorRange::new(EditorPosition::new(1, 0), EditorPosition::new(1, 3));
+        line.line_class = Some("bg-red-500".into());
+        view().test_id("editor").w(px(600.0)).h(px(200.0)).child(
+            editor()
+                .default_value("abc\ndef\nghi")
+                .decorations(vec![line])
+                .size_full(),
+        )
+    }
+
+    let mut app = start_component::<Decorated>("def");
+    let width = app
+        .screen()
+        .layout("text:def")
+        .unwrap()
+        .expect("text:def is laid out")
+        .bounds
+        .size
+        .width
+        .0;
+    app.drag(
+        "text:def",
+        point(px(width / 2.0), px(0.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_until(
+        "the selection of the decorated row shows",
+        Duration::from_secs(5),
+        |s| {
+            let nodes = s.layout_nodes();
+            let (span, row) = row_of(&nodes, "def");
+            !selections_of(&nodes, row, span).is_empty()
+        },
+    )
+    .unwrap();
+
+    let nodes = app.screen().layout_nodes();
+    let (span, row) = row_of(&nodes, "def");
+    let selection = selections_of(&nodes, row, span);
+    assert_eq!(selection.len(), 1, "one selection over the row");
+    let position = |id| nodes.iter().position(|n| n.id == id).unwrap();
+    assert!(
+        position(selection[0].id) < position(span.id),
+        "the selection is under the text"
+    );
+    assert_eq!(
+        selection[0].bounds.origin.y, row.bounds.origin.y,
+        "the selection is at the row's place"
+    );
+    assert_eq!(
+        selection[0].bounds.size.height, row.bounds.size.height,
+        "the selection is as tall as the row"
+    );
+    assert!(
+        app.screen()
+            .view_style(&format!("view:{:?}", row.id))
+            .unwrap()
+            .unwrap()
+            .background_color
+            .is_some(),
+        "the decorated row has its ground, which the selection is over"
+    );
+}
