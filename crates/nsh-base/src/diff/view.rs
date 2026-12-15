@@ -9,6 +9,8 @@
 //! wrapped lines and the annotations under them. Only the rows in view
 //! (and a few around them) are made.
 
+use std::rc::Rc;
+
 use nsh_core::{
     element::{EventKind, EventPayload},
     prelude::*,
@@ -323,7 +325,9 @@ fn gutter(dv: Dv, column: Column, rows: Memo<Vec<usize>>) -> impl IntoElement {
 /// The box of row `row`'s lines (its `part`), kept up to date, which
 /// reports the pointer over it.
 fn row_place(dv: &Dv, row: usize, column: Column, part: HoverPart) -> View {
-    let (top, height, hover_in, hover_out) = (dv.clone(), dv.clone(), dv.clone(), dv.clone());
+    let shared = Rc::new(dv.clone());
+    let (top, height, hover_in, hover_out) =
+        (shared.clone(), shared.clone(), shared.clone(), shared);
     view()
         .absolute()
         .left_0()
