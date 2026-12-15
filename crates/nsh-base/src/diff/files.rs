@@ -29,7 +29,7 @@ use super::{
     DiffFile, DiffFileStatus, DiffHunk, DiffSide, DiffViewPart,
     controller::Dv,
     layout::{self, Expansions, Header, Layout, Options, Row},
-    model::{self, DiffModel, Hunk},
+    model::{DiffModel, Hunk},
     patch::{self, FilePatch},
     view::{ADDED, DELETED, PAD, part},
 };
@@ -58,14 +58,23 @@ pub(crate) struct Segment {
 }
 
 impl Segment {
-    fn new(first: usize, text: &str, syntax: Syntax) -> Segment {
+    fn new(first: usize, lines: usize, text: &str, syntax: Syntax) -> Segment {
         Segment {
             first,
-            lines: model::line_starts(text).len(),
+            lines,
             rope: Rope::from_str(text),
             syntax,
             highlighter: None,
         }
+    }
+}
+
+/// The rope of a side's only segment when that holds all of `text`: the
+/// side's rope is the segment's, shared.
+pub(crate) fn whole_rope(segments: &[Segment], text: &str) -> Option<Rope> {
+    match segments {
+        [only] if only.first == 0 && only.rope.len_bytes() == text.len() => Some(only.rope.clone()),
+        _ => None,
     }
 }
 
@@ -232,6 +241,7 @@ pub(crate) fn join(text: &str, language: Option<&str>, ignore_whitespace: bool) 
     };
     let mut out = Joined::default();
     let mut hunks = Vec::new();
+    let mut starts = (Vec::new(), Vec::new());
     let (mut old_at, mut new_at, mut header_at) = (0, 0, 0);
     for (index, file) in files.iter().enumerate() {
         let (old, new, firsts) = file.texts();
@@ -254,11 +264,14 @@ pub(crate) fn join(text: &str, language: Option<&str>, ignore_whitespace: bool) 
         if !old.is_empty() {
             out.segments
                 .0
-                .push(Segment::new(old_at, &old, syntax.clone()));
+                .push(Segment::new(old_at, model.old_lines, &old, syntax.clone()));
         }
         if !new.is_empty() {
-            out.segments.1.push(Segment::new(new_at, &new, syntax));
+            out.segments
+                .1
+                .push(Segment::new(new_at, model.new_lines, &new, syntax));
         }
+        model.push_starts(&mut starts, out.old.len(), out.new.len());
         append(&mut out.old, &old);
         append(&mut out.new, &new);
         let first_hunk = hunks.len();
@@ -293,15 +306,15 @@ pub(crate) fn join(text: &str, language: Option<&str>, ignore_whitespace: bool) 
             old,
             new,
         };
-        old_at += model::line_starts(&section.old).len();
-        new_at += model::line_starts(&section.new).len();
+        old_at += section.model.old_lines;
+        new_at += section.model.new_lines;
         header_at += file.hunks.len();
         if out.path.is_none() {
             out.path = path;
         }
         out.sections.push(section);
     }
-    out.model = DiffModel::joined(&out.old, &out.new, hunks);
+    out.model = DiffModel::joined(&out.old, &out.new, hunks, starts);
     out
 }
 
@@ -803,8 +816,8 @@ Binary files a/logo.png and b/logo.png differ
     #[test]
     fn segments_find_their_lines() {
         let segments = vec![
-            Segment::new(0, "a\nb\n", Syntax::builtin("rs")),
-            Segment::new(5, "c\n", Syntax::Plain),
+            Segment::new(0, 2, "a\nb\n", Syntax::builtin("rs")),
+            Segment::new(5, 1, "c\n", Syntax::Plain),
         ];
         assert!(hinted(&segments));
         // Not highlighted yet: no tokens, and none past a segment's lines.

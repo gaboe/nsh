@@ -273,9 +273,14 @@ impl DiffModel {
     /// A model of `old` and `new` whose hunks are given, not computed: the
     /// hunks of several files' models, moved to where each file's lines
     /// start in the joined texts (`files::join`).
-    pub(crate) fn joined(old: &str, new: &str, hunks: Vec<Hunk>) -> DiffModel {
-        let old_starts = line_starts(old);
-        let new_starts = line_starts(new);
+    pub(crate) fn joined(
+        old: &str,
+        new: &str,
+        hunks: Vec<Hunk>,
+        (old_starts, new_starts): (Vec<usize>, Vec<usize>),
+    ) -> DiffModel {
+        debug_assert_eq!(old_starts, line_starts(old));
+        debug_assert_eq!(new_starts, line_starts(new));
         DiffModel {
             old_lines: old_starts.len(),
             new_lines: new_starts.len(),
@@ -285,6 +290,28 @@ impl DiffModel {
             old_starts,
             new_starts,
         }
+    }
+
+    /// Adds this model's line starts to those of the files before it, in
+    /// joined texts that are `old_at` and `new_at` bytes long so far.
+    pub(super) fn push_starts(
+        &self,
+        (old, new): &mut (Vec<usize>, Vec<usize>),
+        old_at: usize,
+        new_at: usize,
+    ) {
+        old.extend(self.old_starts.iter().map(|start| start + old_at));
+        new.extend(self.new_starts.iter().map(|start| start + new_at));
+    }
+
+    /// The start of every old line.
+    pub(super) fn old_starts(&self) -> &[usize] {
+        &self.old_starts
+    }
+
+    /// The start of every new line.
+    pub(super) fn new_starts(&self) -> &[usize] {
+        &self.new_starts
     }
 
     /// Lines added and deleted.

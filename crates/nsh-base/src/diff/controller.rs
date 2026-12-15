@@ -70,17 +70,28 @@ impl Side {
 
     /// Whether the text changed.
     fn replace_text(&mut self, text: &str) -> bool {
+        self.replace_with(text, None, None)
+    }
+
+    /// Whether the text changed. The line starts and the rope of `text`
+    /// are those given, where the caller has them.
+    fn replace_with(
+        &mut self,
+        text: &str,
+        line_starts: Option<&[usize]>,
+        rope: Option<Rope>,
+    ) -> bool {
         if self.text == text {
             return false;
         }
         if let Some(highlighter) = &mut self.highlighter {
             super::highlight::edit(highlighter, &mut self.rope, &self.text, text);
         } else {
-            self.rope = Rope::from_str(text);
+            self.rope = rope.unwrap_or_else(|| Rope::from_str(text));
         }
         self.text.clear();
         self.text.push_str(text);
-        self.starts = starts(text);
+        self.starts = line_starts.map_or_else(|| starts(text), <[usize]>::to_vec);
         self.columns = (0..self.starts.len())
             .map(|line| display_columns(self.line(line)))
             .max()
@@ -270,6 +281,10 @@ pub(crate) struct State {
     /// Each change's last row takes a row below it for the app's hunk
     /// actions (a terminal's: placed over the rows, they would cover code).
     pub(crate) action_rows: bool,
+    /// What the rows were last laid out for: the layout, the context lines,
+    /// whether all are expanded, whether files have headers, whether lines
+    /// wrap.
+    laid_out: Option<(Layout, usize, bool, bool, bool)>,
 }
 
 impl State {
@@ -300,6 +315,7 @@ impl State {
             files: Files::default(),
             ignore_whitespace: false,
             action_rows: false,
+            laid_out: None,
         }
     }
 
@@ -345,13 +361,26 @@ impl State {
         } = joined;
         self.model = model;
         let mut opened = !self.patch;
-        for (side, text, numbers, mut segments) in [
-            (&mut self.old, old, numbers.0, segments.0),
-            (&mut self.new, new, numbers.1, segments.1),
+        for (side, text, numbers, mut segments, starts) in [
+            (
+                &mut self.old,
+                old,
+                numbers.0,
+                segments.0,
+                self.model.old_starts(),
+            ),
+            (
+                &mut self.new,
+                new,
+                numbers.1,
+                segments.1,
+                self.model.new_starts(),
+            ),
         ] {
             side.highlighter = None;
+            let rope = files::whole_rope(&segments, &text);
             files::retain_highlighters(&mut side.segments, &mut segments);
-            opened |= side.replace_text(&text);
+            opened |= side.replace_with(&text, Some(starts), rope);
             side.numbers = numbers;
             side.segments = segments;
         }
@@ -401,21 +430,42 @@ impl State {
         }
     }
 
+    /// What the rows are laid out for, by `props`.
+    fn layout_key(props: &DiffViewProps) -> (Layout, usize, bool, bool, bool) {
+        let layout = match props.layout.get_untracked() {
+            DiffLayout::Split => Layout::Split,
+            DiffLayout::Unified => Layout::Unified,
+        };
+        (
+            layout,
+            props.context_lines.get_untracked() as usize,
+            props.expand_all.get_untracked(),
+            props.render_file_header.get_untracked().is_some(),
+            props.soft_wrap.get_untracked(),
+        )
+    }
+
+    /// Lays the rows out again, unless they are laid out for `props`
+    /// already.
+    fn relayout_for_props(&mut self, props: &DiffViewProps) {
+        if self.laid_out != Some(Self::layout_key(props)) {
+            self.relayout(props);
+        }
+    }
+
     /// Lays the rows out again.
     fn relayout(&mut self, props: &DiffViewProps) {
+        let key = Self::layout_key(props);
+        self.laid_out = Some(key);
         let options = Options {
-            layout: match props.layout.get_untracked() {
-                DiffLayout::Split => Layout::Split,
-                DiffLayout::Unified => Layout::Unified,
-            },
-            context: props.context_lines.get_untracked() as usize,
-            expand_all: props.expand_all.get_untracked(),
+            layout: key.0,
+            context: key.1,
+            expand_all: key.2,
             headers: Vec::new(),
         };
         self.split = options.layout == Layout::Split;
         self.rows = if self.files.any() {
-            let headers =
-                self.files.count() > 1 || props.render_file_header.get_untracked().is_some();
+            let headers = self.files.count() > 1 || key.3;
             self.files.rows(options.layout, headers)
         } else {
             layout::rows(
@@ -426,8 +476,7 @@ impl State {
                 &self.expansions,
             )
         };
-        self.wrap_columns =
-            wrap_columns(props.soft_wrap.get_untracked(), self.text_box, self.column);
+        self.wrap_columns = wrap_columns(key.4, self.text_box, self.column);
         self.measure_rows();
     }
 
@@ -924,6 +973,10 @@ pub(crate) fn expand_tabs(line: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn display_columns(line: &str) -> usize {
+    // Printable ASCII is a column each.
+    if line.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return line.len();
+    }
     let mut column = 0;
     for c in line.chars() {
         column += if c == '\t' {
@@ -1192,7 +1245,7 @@ impl Dv {
             dv.props.expand_all.get();
             dv.props.soft_wrap.get();
             dv.props.render_file_header.get();
-            dv.st.borrow_mut().relayout(&dv.props);
+            dv.st.borrow_mut().relayout_for_props(&dv.props);
             dv.bump();
         });
         let dv = self.clone();
@@ -1200,8 +1253,12 @@ impl Dv {
             let annotations = dv.props.annotations.get();
             {
                 let mut st = dv.st.borrow_mut();
+                // None before and none now: the rows are placed already.
+                let none = annotations.is_empty() && st.annotations.is_empty();
                 st.annotations = annotations;
-                st.place();
+                if !none {
+                    st.place();
+                }
             }
             dv.bump();
         });
@@ -1964,6 +2021,7 @@ mod tests {
             files: Files::default(),
             ignore_whitespace: false,
             action_rows: false,
+            laid_out: None,
         };
 
         let mut cold_times = Vec::new();

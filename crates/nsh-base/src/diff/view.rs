@@ -9,6 +9,8 @@
 //! wrapped lines and the annotations under them. Only the rows in view
 //! (and a few around them) are made.
 
+use std::rc::Rc;
+
 use nsh_core::{
     element::{EventKind, EventPayload},
     prelude::*,
@@ -161,10 +163,10 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
 }
 
 fn line_height(dv: &Dv) -> impl Fn() -> Points + Clone + 'static {
-    let dv = dv.clone();
+    let (rev, st) = (dv.rev, dv.st.clone());
     move || {
-        dv.rev.get();
-        dv.st.borrow().font.line_height
+        rev.get();
+        st.borrow().font.line_height
     }
 }
 
@@ -191,32 +193,31 @@ fn side(dv: Dv, column: Column, rows: Memo<Vec<usize>>) -> View {
 
 /// A cell's row, kept up to date.
 fn cell_memo(dv: &Dv, row: usize, column: Column) -> Memo<Option<RowCell>> {
-    let dv = dv.clone();
+    let (rev, hl_rev, props, st) = (dv.rev, dv.hl_rev, dv.props, dv.st.clone());
     computed(move || {
-        dv.rev.get();
-        dv.hl_rev.get();
-        let inline = dv.props.inline.get();
-        dv.st.borrow_mut().cell(row, column.side(), inline)
+        rev.get();
+        hl_rev.get();
+        let inline = props.inline.get();
+        st.borrow_mut().cell(row, column.side(), inline)
     })
 }
 
 /// The width of a number column.
 fn number_width(dv: &Dv) -> impl Fn() -> Points + Clone + 'static {
-    let dv = dv.clone();
+    let (rev, st) = (dv.rev, dv.st.clone());
     move || {
-        dv.rev.get();
-        dv.st.borrow().number_width()
+        rev.get();
+        st.borrow().number_width()
     }
 }
 
 /// The width of the `+` / `−` column (`indicators="classic"`).
 fn sign_width(dv: &Dv) -> impl Fn() -> Points + Clone + 'static {
-    let dv = dv.clone();
-    let props = dv.props;
+    let (rev, st, props) = (dv.rev, dv.st.clone(), dv.props);
     move || {
-        dv.rev.get();
+        rev.get();
         if props.indicators.get() == DiffIndicators::Classic {
-            dv.st.borrow().column * 2.0
+            st.borrow().column * 2.0
         } else {
             px(0.0)
         }
@@ -324,7 +325,9 @@ fn gutter(dv: Dv, column: Column, rows: Memo<Vec<usize>>) -> impl IntoElement {
 /// The box of row `row`'s lines (its `part`), kept up to date, which
 /// reports the pointer over it.
 fn row_place(dv: &Dv, row: usize, column: Column, part: HoverPart) -> View {
-    let (top, height, hover_in, hover_out) = (dv.clone(), dv.clone(), dv.clone(), dv.clone());
+    let shared = Rc::new(dv.clone());
+    let (top, height, hover_in, hover_out) =
+        (shared.clone(), shared.clone(), shared.clone(), shared);
     view()
         .absolute()
         .left_0()
@@ -370,10 +373,10 @@ fn gutter_row(
 ) -> impl IntoElement {
     let props = dv.props;
     let gutter_cell = {
-        let dv = dv.clone();
+        let (rev, st) = (dv.rev, dv.st.clone());
         computed(move || {
-            dv.rev.get();
-            let [old, new] = dv.st.borrow().gutter_cells(row)?;
+            rev.get();
+            let [old, new] = st.borrow().gutter_cells(row)?;
             Some(match column {
                 Column::Old => (old, None),
                 Column::New => (new, None),
@@ -386,7 +389,8 @@ fn gutter_row(
     // whatever the row shows.
     let place = row_place(&dv, row, column, HoverPart::Gutter);
     let tint_el = selected_tint(&dv, row, column);
-    let press_dv = dv.clone();
+    // Only a touch screen's number takes a press.
+    let press_dv = (!is_desktop()).then(|| dv.clone());
     place
         .child(dynamic(move || {
             let ((tint, number), old_number) = gutter_cell.get()?;
@@ -433,7 +437,10 @@ fn gutter_row(
                 };
                 for (number, side) in numbers.into_iter().zip(sides) {
                     let label = number.map(|n| n.to_string()).unwrap_or_default();
-                    let pressed = number.and(side).map(|side| (press_dv.clone(), side));
+                    let pressed = press_dv
+                        .as_ref()
+                        .zip(number.and(side))
+                        .map(|(dv, side)| (dv.clone(), side));
                     let number_width = number_width.clone();
                     let mut list = vec![DiffViewPart::LineNumber];
                     match tint {
@@ -452,7 +459,7 @@ fn gutter_row(
                             // on touch screens the number takes its tap, so
                             // a tap with no place to read (assistive
                             // technologies) selects its line too.
-                            .when_some(pressed.filter(|_| !is_desktop()), |t, (dv, side)| {
+                            .when_some(pressed, |t, (dv, side)| {
                                 t.on_press(move || dv.number_press(row, side))
                             }),
                         props,
