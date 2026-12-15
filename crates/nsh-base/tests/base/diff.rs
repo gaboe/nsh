@@ -2562,26 +2562,45 @@ fn bench_lines_on_screen(screen: &Screen, hunks: usize) -> Vec<(usize, usize)> {
 }
 
 /// The rows main makes in the same bench (the 5000-line patch on a 820-point
-/// view, 41 rows in view): after the open from line 0 of the first hunk to
-/// line 2 of the second (rows 0..102), and after a first page down from line
-/// 19 of the first to line 85 of the second (rows 20..188). The view makes at
+/// view): after the open from line 0 to line 99 of the first hunk (rows
+/// 0..100: the 40 rows a view not measured yet assumes and a viewport and a
+/// half), and after a first page down from line 19 of the first hunk to line
+/// 85 of the second (rows 20..188). The view makes at
 /// least those: a reader scrolling at once finds no less ready than on main
 /// (the test passes on main's build of the bench alike).
 #[test]
 fn an_open_and_a_first_scroll_make_at_least_the_rows_main_makes() {
     let (mut core, mut screen) = start_switch([bench_patch(50), bench_patch(1)]);
-    for _ in 0..3 {
-        next_frame_screen(&mut core, &mut screen);
-    }
-    let lines = bench_lines_on_screen(&screen, 3);
-    assert_eq!(lines.first(), Some(&(0, 0)), "after the open");
-    assert!(lines.last() >= Some(&(1, 2)), "after the open: {lines:?}");
-    press_on(&mut core, &screen, "id:page");
+    check_rows_main_makes(&mut core, &mut screen);
+}
+
+/// The same after a switch from a short patch to the 3000-line one.
+#[test]
+fn a_switch_and_its_first_scroll_make_at_least_the_rows_main_makes() {
+    let (mut core, mut screen) = start_switch([bench_patch(1), bench_patch(30)]);
+    press_on(&mut core, &screen, "id:switch");
     pump_screen(&mut core, &mut screen);
+    check_rows_main_makes(&mut core, &mut screen);
+}
+
+/// After the frames of an open, the rows main makes are on screen; so they are
+/// after the first page down.
+fn check_rows_main_makes(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &mut Screen,
+) {
     for _ in 0..3 {
-        next_frame_screen(&mut core, &mut screen);
+        next_frame_screen(core, screen);
     }
-    let lines = bench_lines_on_screen(&screen, 3);
+    let lines = bench_lines_on_screen(screen, 3);
+    assert_eq!(lines.first(), Some(&(0, 0)), "after the open");
+    assert!(lines.last() >= Some(&(0, 99)), "after the open: {lines:?}");
+    press_on(core, screen, "id:page");
+    pump_screen(core, screen);
+    for _ in 0..3 {
+        next_frame_screen(core, screen);
+    }
+    let lines = bench_lines_on_screen(screen, 3);
     assert!(
         lines.first() <= Some(&(0, 19)),
         "after the scroll: {lines:?}"
