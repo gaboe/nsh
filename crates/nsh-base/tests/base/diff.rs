@@ -2414,11 +2414,6 @@ fn SwitchBench() -> impl IntoElement {
                 api.set_scroll_offset(point(px(0.0), px(2400.0)));
             }
         }))
-        .child(button("drag").on_press(move || {
-            if let Some(api) = dv.api::<DiffViewApi>() {
-                api.set_scroll_offset(point(px(0.0), px(840.0)));
-            }
-        }))
         .child(button("top").on_press(move || {
             if let Some(api) = dv.api::<DiffViewApi>() {
                 api.set_scroll_offset(point(px(0.0), px(0.0)));
@@ -2710,19 +2705,20 @@ fn a_switch_between_long_files_keeps_the_rows_made() {
     assert_eq!(frame, (0, 0), "the next frame makes none again");
 }
 
-/// The batch of the commit after the next frame, with the number of its
-/// `Frame` items that move a view it did not create.
+/// The batch of the commit after the next frame, with the number of views it
+/// creates, of its `Frame` items that move a view it did not create, and of
+/// its `Delete` items.
 fn frame_batch_moves(
     core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
     screen: &mut Screen,
-) -> (usize, usize) {
+) -> (usize, usize, usize) {
     pump_screen(core, screen);
     core.run_component_tasks();
     pump_screen(core, screen);
     core.run_frame(Instant::now());
     core.run_component_tasks();
     let Some(batch) = core.commit() else {
-        return (0, 0);
+        return (0, 0, 0);
     };
     let created: std::collections::HashSet<_> = batch
         .items
@@ -2736,15 +2732,15 @@ fn frame_batch_moves(
         .items
         .iter()
         .filter(|i| matches!(i, MountItem::Frame { id, .. } if !created.contains(id)))
-        .count()
-        + batch
-            .items
-            .iter()
-            .filter(|i| matches!(i, MountItem::Delete { .. }))
-            .count();
+        .count();
+    let deleted = batch
+        .items
+        .iter()
+        .filter(|i| matches!(i, MountItem::Delete { .. }))
+        .count();
     screen.apply(&batch);
     pump_screen(core, screen);
-    (created.len(), moved)
+    (created.len(), moved, deleted)
 }
 
 /// The reach follows the first frame without touching the rows made: the
@@ -2779,9 +2775,10 @@ fn the_reach_commit_does_not_make_the_rows_in_view_again() {
         nsh_core::EventKind::Press,
         &nsh_core::EventPayload::None
     ));
-    let (created, moved) = frame_batch_moves(&mut core, &mut screen);
+    let (created, moved, deleted) = frame_batch_moves(&mut core, &mut screen);
     assert!(created > 100, "the frame makes the reach: {created} views");
     assert!(moved <= 4, "the frame moves {moved} views made before it");
+    assert_eq!(deleted, 0, "the frame destroys views made before it");
 }
 
 /// A shorter file after a deep scroll in a long one: the next frame makes
@@ -2940,9 +2937,9 @@ fn open_bench(
     (core, screen, host)
 }
 
-/// A view measured 400 points tall shows another patch: its reach is that of
-/// a view of 40 rows (the steady rule), no more than a view never opened this
-/// way, and the frames after make no more.
+/// A view measured 400 points tall shows another patch: its reach is half the
+/// 21 rows in view and a margin of 4 each side (rows 0..35), and the frames
+/// after make no more.
 #[test]
 fn a_low_viewport_makes_half_a_page_of_reach_without_a_scroll() {
     let (mut core, mut screen) = start_switch_in(400.0, [rows_patch(5), bench_patch(30)]);
@@ -2951,13 +2948,13 @@ fn a_low_viewport_makes_half_a_page_of_reach_without_a_scroll() {
     for _ in 0..3 {
         next_frame_screen(&mut core, &mut screen);
     }
-    for k in [0, 20, 30, 45] {
+    for k in [0, 20, 30] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} after the frames"
         );
     }
-    for k in [75, 95] {
+    for k in [38, 45, 75, 95] {
         assert!(
             !has_line(&screen, &bench_line(0, k)),
             "line {k} after the frames: no scroll made more"
@@ -3201,6 +3198,37 @@ fn a_switch_after_fast_scrolls_keeps_the_rows_on_the_next_frame() {
     assert!(
         screen.texts().len() >= kept,
         "the frames dropped rows: {} of {kept}",
+        screen.texts().len()
+    );
+}
+
+/// The rows a switch kept after fast scrolls stay when the viewport then
+/// shrinks a little: the window is main's, not one cut to the new size.
+#[test]
+fn a_switch_after_fast_scrolls_keeps_the_rows_when_the_viewport_shrinks() {
+    let (old, changed) = (bench_line(1, 70), "        a changed line");
+    let other = bench_patch(30).replace(old.as_str(), changed);
+    let (mut core, mut screen) = start_switch([bench_patch(30), other]);
+    for target in ["id:at800", "id:at1600", "id:at2400"] {
+        press_on(&mut core, &screen, target);
+        pump_screen(&mut core, &mut screen);
+        next_frame_screen(&mut core, &mut screen);
+    }
+    press_on(&mut core, &screen, "id:switch");
+    pump_screen(&mut core, &mut screen);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    let kept = screen.texts().len();
+    core.set_viewport(Size::new(px(1280.0), px(800.0)));
+    let mut destroyed = pump_screen(&mut core, &mut screen).1;
+    for _ in 0..3 {
+        destroyed += next_frame_screen(&mut core, &mut screen).1;
+    }
+    assert_eq!(destroyed, 0, "the shrink destroyed views");
+    assert!(
+        screen.texts().len() >= kept,
+        "the shrink dropped rows: {} of {kept}",
         screen.texts().len()
     );
 }

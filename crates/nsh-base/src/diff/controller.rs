@@ -1070,15 +1070,15 @@ impl Dv {
     /// when that changes the rows, as a frame that changes none is no change.
     fn settle_reach(&self) {
         let (start, end) = self.rows_made.get();
-        let (visible, count) = self.steady_rows_in_view();
+        let (visible, count) = (self.measured_rows(), self.st.borrow().geometry.rows());
         self.rows_window.settle(&visible, count, &(start..end));
         if untracked(|| self.visible_rows()) != (start..end) {
             self.reach.update(|r| *r += 1);
         }
     }
 
-    /// The rows in view and the rows there are: the viewport's height, or
-    /// 40 rows when it is shorter or not measured.
+    /// The rows in view and the rows there are, as a steady view makes them:
+    /// the viewport's height, or 40 rows when it is shorter or not measured.
     fn steady_rows_in_view(&self) -> (Range<usize>, usize) {
         let st = self.st.borrow();
         let lh = st.font.line_height.max(px(1.0));
@@ -1236,16 +1236,21 @@ impl Dv {
             self.opening_rows()
         } else {
             let (visible, count) = self.steady_rows_in_view();
-            self.rows_window.rows(visible, count)
+            if self.rows_window.is_open() {
+                self.rows_window
+                    .rows_settled(&self.measured_rows(), visible, count)
+            } else {
+                self.rows_window.rows(visible, count)
+            }
         };
         self.made(&rows);
         rows
     }
 
-    /// The rows a new patch's first frame makes: those in view for the
-    /// viewport as measured (40 rows before it is), and the rows made before
-    /// where they touch them.
-    fn opening_rows(&self) -> Range<usize> {
+    /// The rows in view for the viewport as measured (40 rows before it is),
+    /// at the offset the rows there are allow: the scroll view still reports
+    /// the last content's, which a shorter one may not reach.
+    fn measured_rows(&self) -> Range<usize> {
         let st = self.st.borrow();
         let lh = st.font.line_height.max(px(1.0));
         let inset = self.content_inset();
@@ -1255,16 +1260,17 @@ impl Dv {
         } else {
             lh * 40.0
         };
-        // The offset the new rows allow: the scroll view still reports the
-        // last content's, which a shorter one may not reach.
         let end = (st.geometry.height() + inset.top + inset.bottom - height).max(Points::ZERO);
         let y = (self.content_scroll_y.get().min(end) - inset.top).max(Points::ZERO);
+        st.geometry.range(y, height, 0)
+    }
+
+    /// The rows a new patch's first frame makes: those in view for the
+    /// viewport as measured, and the rows made before where they touch them.
+    fn opening_rows(&self) -> Range<usize> {
+        let visible = self.measured_rows();
         let (start, made_end) = self.rows_made.get();
-        crate::window::opening_rows(
-            st.geometry.range(y, height, 0),
-            st.geometry.rows(),
-            start..made_end,
-        )
+        crate::window::opening_rows(visible, self.st.borrow().geometry.rows(), start..made_end)
     }
 
     // The ref.
