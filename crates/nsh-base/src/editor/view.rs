@@ -1,8 +1,9 @@
 //! The editor's view: a vertical scroll view of a row of the gutter and
 //! the text area (a horizontal scroll view without soft wrap), whose box
-//! of rows holds, from back to front, the line backgrounds, indent guides,
-//! search matches, selections, the rows of text, diagnostics' marks, the
-//! carets and the sink. Only the rows in view (and a few around them) are
+//! of rows holds, from back to front, indent guides, search matches, the
+//! rows of text (each row: its line ground, the selection over it, then its
+//! text), diagnostics' marks, the carets and the sink. Only the rows in view
+//! (and a few around them) are
 //! made, each a text whose spans are highlighted tokens (and, at the
 //! primary caret, what an input method is composing). The app's blocks in
 //! view lie over the rows' box in the scroll view, beside it rather than in
@@ -1001,7 +1002,6 @@ fn rows_box(ed: Ed, layer: Layer) -> impl IntoElement {
     el.child(rulers(ed.clone()))
         .child(indent_guides(ed.clone()))
         .child(match_rects(ed.clone()))
-        .child(selection_rects(ed.clone()))
         .child(bracket_rects(ed.clone()))
         .child(rows(ed.clone()))
         .child(whitespace_marks(ed.clone()))
@@ -1182,18 +1182,23 @@ fn match_rects(ed: Ed) -> impl IntoElement {
     })
 }
 
-/// The selections in view.
-fn selection_rects(ed: Ed) -> impl IntoElement {
+/// The selection over row `slot`: a child of the row, over the row's own ground (a line
+/// decoration's) and under its text. Painted as a child, it shows over a changed line's ground, which
+/// would cover a selection that the rows' box painted under the rows.
+fn row_selection(ed: Ed, slot: ReadSignal<(usize, usize)>) -> impl IntoElement {
     let props = ed.props;
     dynamic(move || {
         ed.text_rev.get();
         ed.sel_rev.get();
         ed.composing.with(|_| ());
-        let rows = ed.visible_rows();
-        let rects = ed.st.borrow().selection_rects(rows);
+        let row = slot.get().1;
+        let (top, _) = row_box(&ed, row);
+        let rects = ed.st.borrow().selection_rects(row..row + 1);
         rects
             .into_iter()
-            .map(|b| {
+            .map(|mut b| {
+                // The rects are in the rows' box, and the row is placed at its top.
+                b.origin.y = Points(b.origin.y.0 - top.0);
                 part(
                     rect(b).bg(move || theme().selection()),
                     props,
@@ -1340,6 +1345,7 @@ fn row_view(ed: Ed, slot: ReadSignal<(usize, usize)>) -> impl IntoElement {
         }
     });
     let span_ed = ed.clone();
+    let line = line.child(row_selection(ed.clone(), slot));
     line.child(
         text("")
             .absolute()
