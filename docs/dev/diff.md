@@ -103,7 +103,8 @@ of half the rows in view and a margin of 4 rows (`MARGIN`) on each side follows 
 steady rule only. `RowWindow::rows_settled` returns that window while the rows in view stay what they were when it
 settled; the first call with other rows in view (a scroll, a new height) hands over to the plain window's rule
 (`RowWindow::rows`), which keeps the window while it covers the rows needed (a viewport and a half ahead, within its
-lead from before) and makes the rest of the full reach otherwise (about 1 ms). Any other time the rows made are the
+lead from before) and makes the rest of the full reach otherwise, with no lead for that first move: it is a jump, not yet
+a scroll's speed, so it reaches a viewport and a half ahead and no further. Any other time the rows made are the
 plain window's, as for any view. A row's text is one `Text` of spans per wrapped line: runs of one syntax token and one inline state
 (`controller::spans`). Widths and rows are measured in the font as drawn: the app's `fontSize` and `lineHeight` grown by
 the user's text size (`fontScale`), as the core grows every text's (`controller::drawn_font`; the view's styles keep the

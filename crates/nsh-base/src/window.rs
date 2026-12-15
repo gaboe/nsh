@@ -153,7 +153,11 @@ impl RowWindow {
             if open == (measured.start, measured.end) && w.end <= count {
                 return w.start..w.end;
             }
+            // The first move from the settled window is a jump, not yet a
+            // scroll's speed: it makes the reach of a window at rest, with
+            // no lead for it.
             w.open = None;
+            w.last = visible.start;
             self.window.set(w);
         }
         self.rows(visible, count)
@@ -324,6 +328,18 @@ mod tests {
         assert!(moved.end < 342, "kept the wide range: {moved:?}");
         assert!(!w.is_open());
         assert!(w.rows(view_one.clone(), 1000).end < 342);
+    }
+
+    #[test]
+    fn the_first_move_from_a_settled_window_is_a_jump_and_gets_no_lead() {
+        let w = RowWindow::default();
+        w.settle(&(0..40), 1000, &(0..48));
+        // A page down at once: a viewport and a half ahead, half behind.
+        assert_eq!(w.rows_settled(&(41..81), 41..81, 1000), 21..141);
+        // The same move as a step of a scroll: three of them ahead more.
+        let w = RowWindow::default();
+        w.settle(&(0..40), 1000, &(0..48));
+        assert_eq!(w.rows(41..81, 1000), 21..181);
     }
 
     #[test]

@@ -2870,7 +2870,7 @@ fn a_taller_window_makes_its_rows_in_view_before_the_frame_and_the_reach_after()
 fn bench_diff_first_scroll() {
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     for name in ["fresh", "switch"] {
-        let mut times = Vec::new();
+        let (mut times, mut second, mut third) = (Vec::new(), Vec::new(), Vec::new());
         for run in 0..15 {
             let (mut core, mut screen) = if name == "fresh" {
                 start_switch([bench_patch(50), bench_patch(1)])
@@ -2893,11 +2893,31 @@ fn bench_diff_first_scroll() {
                 ms(wall)
             );
             times.push(wall);
+            // The pages after it, as a reader's next steps.
+            for (n, later) in [("second", &mut second), ("third", &mut third)] {
+                let start = Instant::now();
+                press_on(&mut core, &screen, "id:page");
+                let (created, _) = pump_screen(&mut core, &mut screen);
+                let created = created + next_frame_screen(&mut core, &mut screen).0;
+                let wall = start.elapsed();
+                println!(
+                    "{n} {name} {run:>2}: {n} scroll {:>8.3} ms, {created} views created",
+                    ms(wall)
+                );
+                later.push(wall);
+            }
         }
         times.sort();
+        second.sort();
+        third.sort();
         println!(
             "median ms: first scroll after {name} {:.3}",
             ms(times[times.len() / 2])
+        );
+        println!(
+            "median ms: second scroll after {name} {:.3} | third {:.3}",
+            ms(second[second.len() / 2]),
+            ms(third[third.len() / 2])
         );
     }
 }
