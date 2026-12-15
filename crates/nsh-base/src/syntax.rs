@@ -336,9 +336,9 @@ mod syntect_syntaxes {
             || is("entity.name.constant")
         {
             Token::Number
+        // Parameter names carry no token: they read as the plain text.
         } else if is("support.type.property-name")
             || is("entity.other.attribute-name")
-            || is("variable.parameter")
             || is("variable.language")
             || is("variable.other.property")
             || is("variable.other.object.property")
