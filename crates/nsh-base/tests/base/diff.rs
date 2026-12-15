@@ -9,7 +9,10 @@
 //! reports where its rows are scrolled, gives where each change is and
 //! scrolls to an offset, as an overview ruler needs.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use nsh_base::{
     DiffAnnotation, DiffChange, DiffExpand, DiffFile, DiffHunk, DiffHunkBounds, DiffInline,
@@ -2028,4 +2031,599 @@ fn a_content_sized_view_with_a_content_inset_has_no_stray_scroll_range() {
     // A negative inset counts as none.
     app.press("id:pad-neg").unwrap();
     see(&mut app, "Scrolled 0 0 800 60 60");
+}
+
+// ---- D0: what opening and switching a patch costs, headless ----
+
+/// Line `k` of hunk `hunk` of [`bench_patch`].
+fn bench_line(hunk: usize, k: usize) -> String {
+    format!(
+        "        let v{} = self.load{}(&mut tx, id, Kind::K{}); // {}",
+        (hunk + k) % 16,
+        (hunk * 3 + k) % 16,
+        (hunk + k * 7) % 16,
+        k * 31 + hunk
+    )
+}
+
+/// A patch of `hunks` hunks of 100 lines each, shaped like gsource's bench
+/// fixture: in every ten lines a `-` pair and a `+` triple.
+fn bench_patch(hunks: usize) -> String {
+    bench_patch_from(0, hunks)
+}
+
+/// [`bench_patch`] with other lines, for another file: from the hunk
+/// numbered `first` on in the lines' text.
+fn bench_patch_from(first: usize, hunks: usize) -> String {
+    let mut out = String::new();
+    for hunk in 0..hunks {
+        let start = 1 + hunk * 160;
+        let (mut old, mut new) = (0, 0);
+        let mut body = String::new();
+        for k in 0..100 {
+            let line = bench_line(first + hunk, k);
+            match k % 10 {
+                3 | 4 => {
+                    body.push('-');
+                    old += 1;
+                }
+                5..=7 => {
+                    body.push('+');
+                    new += 1;
+                }
+                _ => {
+                    body.push(' ');
+                    old += 1;
+                    new += 1;
+                }
+            }
+            body.push_str(&line);
+            body.push('\n');
+        }
+        out.push_str(&format!(
+            "@@ -{start},{old} +{start},{new} @@ impl Settlement {{\n"
+        ));
+        out.push_str(&body);
+    }
+    out
+}
+
+/// What the bench shows: a new view per open, or one view whose patch
+/// changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BenchMode {
+    Open,
+    Switch,
+    /// One view whose patch changes between two long files, no row alike.
+    Files,
+}
+
+thread_local! {
+    /// The work of each commit since the bench last drained it.
+    static COMMIT_WORK: std::cell::RefCell<Vec<nsh_core::WorkCounts>> = const { std::cell::RefCell::new(Vec::new()) };
+    static BENCH_MODE: std::cell::Cell<BenchMode> = const { std::cell::Cell::new(BenchMode::Open) };
+}
+
+static BENCH_SMALL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(1));
+static BENCH_MEDIUM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(30));
+static BENCH_HUGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| bench_patch(50));
+static BENCH_OTHER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| bench_patch_from(100, 30));
+
+/// One view whose `patch` follows `big`: `on` while it holds, else `off`.
+fn switching(
+    big: impl Fn() -> bool + 'static,
+    on: &'static std::sync::LazyLock<String>,
+    off: &'static std::sync::LazyLock<String>,
+) -> AnyElement {
+    diff_view()
+        .layout(DiffLayout::Unified)
+        .size_full()
+        .patch(move || SharedString::from(String::clone(if big() { on } else { off })))
+        .into_element()
+}
+
+/// Each press moves on one step: the odd steps show the big patch. Open
+/// mode wraps the view one level deeper for the big patch, so the tree
+/// changes shape and the view is made again instead of patched.
+#[component]
+fn DiffBench() -> impl IntoElement {
+    let step = signal(0usize);
+    let big = move || step.get() % 2 == 1;
+    let shown = match BENCH_MODE.get() {
+        BenchMode::Open => dynamic(move || {
+            if big() {
+                view().size_full().child(
+                    view().size_full().child(
+                        diff_view()
+                            .layout(DiffLayout::Unified)
+                            .size_full()
+                            .patch(BENCH_HUGE.clone()),
+                    ),
+                )
+            } else {
+                view().size_full().child(
+                    diff_view()
+                        .layout(DiffLayout::Unified)
+                        .size_full()
+                        .patch(BENCH_SMALL.clone()),
+                )
+            }
+        }),
+        BenchMode::Files => switching(big, &BENCH_MEDIUM, &BENCH_OTHER),
+        BenchMode::Switch => switching(big, &BENCH_MEDIUM, &BENCH_SMALL),
+    };
+    view()
+        .size_full()
+        .on_press(move || step.update(|n| *n += 1))
+        .child(shown)
+}
+
+/// Delivers the frames that tasks wait for, committing after each, until
+/// none is awaited (a few at most). Returns the mount items those commits
+/// sent.
+fn pump_frames(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    phases: &mut Vec<nsh_core::CommitPhases>,
+) -> u64 {
+    let before = core.work_counts();
+    for _ in 0..8 {
+        // What the tasks that a frame woke changed is committed too, before
+        // the next look at what waits.
+        core.run_component_tasks();
+        pump_timed(core, phases);
+        if !core.wants_frame() {
+            break;
+        }
+        core.run_frame(Instant::now());
+    }
+    core.work_counts().since(before).mount_items
+}
+
+/// Commits until none comes, as `pump` does, timing each commit and its
+/// phases. Returns the first commit's time and its work, and the phases of
+/// each commit that changed something.
+fn pump_timed(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    phases: &mut Vec<nsh_core::CommitPhases>,
+) -> Option<(Duration, nsh_core::WorkCounts)> {
+    let mut events = Vec::new();
+    let mut first = None;
+    loop {
+        let start = Instant::now();
+        let counts = core.work_counts();
+        let batch = core.commit();
+        if batch.is_some() {
+            first.get_or_insert((start.elapsed(), core.work_counts().since(counts)));
+            phases.push(core.take_commit_phases());
+            COMMIT_WORK.with(|w| w.borrow_mut().push(core.work_counts().since(counts)));
+        }
+        core.take_events(&mut events);
+        if events.is_empty() {
+            return first;
+        }
+        deliver(core, &mut events);
+    }
+}
+
+/// Hands the app's components the events `take_events` gave.
+fn deliver(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    events: &mut Vec<nsh_core::element::JsEvent>,
+) {
+    for event in events.drain(..) {
+        match event {
+            nsh_core::element::JsEvent::Event(id, kind, payload) => {
+                core.component_event(id, kind, &payload);
+            }
+            nsh_core::element::JsEvent::LayoutListener {
+                host,
+                id,
+                listener,
+                frame,
+            } => core.component_layout(host, id, &listener, frame),
+            _ => {}
+        }
+    }
+}
+
+/// `cargo test --release -p nsh-base --test base bench_diff_open_and_switch
+/// -- --ignored --nocapture`: a unified DiffView in a 1280 x 820 headless
+/// core, with content culling. The open mode opens the 5000-line patch from
+/// the 100-line one 15 times (a new view each time), the switch mode swaps
+/// the patch of one view between the 100-line and the 3000-line one 20
+/// times. Each press prints its time to the last commit, the first
+/// commit's time, the work its commits did (`WorkCounts`) and each
+/// commit's phases (`CommitPhases`).
+#[test]
+#[ignore = "a benchmark; run it in release with --ignored --nocapture"]
+fn bench_diff_open_and_switch() {
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    for (mode, presses) in [
+        (BenchMode::Open, 30),
+        (BenchMode::Switch, 20),
+        (BenchMode::Files, 20),
+    ] {
+        let name = match mode {
+            BenchMode::Open => "open",
+            BenchMode::Switch => "switch",
+            BenchMode::Files => "files",
+        };
+        BENCH_MODE.set(mode);
+        let mut core =
+            nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(1280.0), px(820.0)));
+        core.mount_root(&nsh_testing::windowed_root::<DiffBench>());
+        let first = core.commit().expect("the first frame");
+        let host = first
+            .items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Insert {
+                    parent: nsh_core::ROOT_ID,
+                    child,
+                    ..
+                } => Some(*child),
+                _ => None,
+            })
+            .expect("the root's host");
+        pump_timed(&mut core, &mut Vec::new());
+        pump_frames(&mut core, &mut Vec::new());
+        core.set_phase_timing(true);
+        println!(
+            "{name}: press | to last commit ms | first commit ms | commits | mount items | layouts | text measures"
+        );
+        // The warm-up commits left their work in the list.
+        COMMIT_WORK.with(|w| w.borrow_mut().clear());
+        let (mut to_big, mut to_small) = (Vec::new(), Vec::new());
+        for press in 0..presses {
+            let before = core.work_counts();
+            let mut phases = Vec::new();
+            let start = Instant::now();
+            assert!(core.component_event(
+                host,
+                nsh_core::EventKind::Press,
+                &nsh_core::EventPayload::None
+            ));
+            let first = pump_timed(&mut core, &mut phases);
+            pump_frames(&mut core, &mut phases);
+            let wall = start.elapsed();
+            let work = core.work_counts().since(before);
+            let to = if press % 2 == 0 { "to big" } else { "to small" };
+            println!(
+                "{press:>3} {to:<9} {:>9.3} | {:>8.3} | {:>3} | {:>6} | {:>6} | {:>6}",
+                ms(wall),
+                first.map_or(0.0, |(time, _)| ms(time)),
+                work.commits,
+                work.mount_items,
+                work.layouts,
+                work.text_measures,
+            );
+            if let Some((_, first)) = first {
+                println!(
+                    "      first commit: mount items {} layouts {} | open total: mount items {} layouts {}",
+                    first.mount_items, first.layouts, work.mount_items, work.layouts,
+                );
+            }
+            let works = COMMIT_WORK.with(|w| std::mem::take(&mut *w.borrow_mut()));
+            for (j, w) in works.iter().enumerate() {
+                println!(
+                    "      work {j}: mount items {} layouts {} layout hits {} text measures {} style misses {} list binds {}",
+                    w.mount_items,
+                    w.layouts,
+                    w.layout_cache_hits,
+                    w.text_measures,
+                    w.style_cache_misses,
+                    w.list_binds,
+                );
+            }
+            for (j, p) in phases.iter().enumerate() {
+                println!(
+                    "      commit {j}: apply {:.3} components {:.3} flush {:.3} layout {:.3} cull {:.3} lists {:.3} text {:.3} commands {:.3} mount {:.3}",
+                    ms(p.apply),
+                    ms(p.components),
+                    ms(p.flush),
+                    ms(p.layout),
+                    ms(p.cull),
+                    ms(p.lists),
+                    ms(p.text),
+                    ms(p.commands),
+                    ms(p.mount),
+                );
+            }
+            if mode != BenchMode::Open || press % 2 == 0 {
+                to_big.push(wall);
+            } else {
+                to_small.push(wall);
+            }
+        }
+        let median = |mut v: Vec<Duration>| {
+            v.sort();
+            v.get(v.len() / 2).map_or(0.0, |d| ms(*d))
+        };
+        println!(
+            "median ms: {name} {:.3}{}",
+            median(to_big),
+            if mode == BenchMode::Open {
+                format!(" | back to small {:.3}", median(to_small))
+            } else {
+                String::new()
+            },
+        );
+    }
+}
+
+thread_local! {
+    /// The two patches `SwitchBench` shows in turn.
+    static SWITCH_PATCHES: std::cell::RefCell<[String; 2]> = const {
+        std::cell::RefCell::new([String::new(), String::new()])
+    };
+}
+
+/// A unified DiffView of the screen's size: a press on `id:switch` shows
+/// the other of `SWITCH_PATCHES`, one on `id:scroll` scrolls to 3000, one on
+/// `id:forth` to 3400.
+#[component]
+fn SwitchBench() -> impl IntoElement {
+    let step = signal(0usize);
+    let dv = component_ref::<DiffView>();
+    let button = |id: &str| view().test_id(id).absolute().w(px(20.0)).h(px(20.0));
+    view()
+        .size_full()
+        .child(
+            diff_view()
+                .layout(DiffLayout::Unified)
+                .size_full()
+                .patch(move || {
+                    SharedString::from(SWITCH_PATCHES.with(|p| p.borrow()[step.get() % 2].clone()))
+                })
+                .component_ref(&dv),
+        )
+        .child(button("switch").on_press(move || step.update(|n| *n += 1)))
+        .child(button("scroll").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(3000.0)));
+            }
+        }))
+        .child(button("forth").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(3400.0)));
+            }
+        }))
+        .child(button("page").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(820.0)));
+            }
+        }))
+        .child(button("page2").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(1640.0)));
+            }
+        }))
+        .child(button("page3").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(2460.0)));
+            }
+        }))
+        .child(button("near").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(40.0)));
+            }
+        }))
+        .child(button("at800").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(800.0)));
+            }
+        }))
+        .child(button("at1600").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(1600.0)));
+            }
+        }))
+        .child(button("at2400").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(2400.0)));
+            }
+        }))
+        .child(button("top").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(0.0)));
+            }
+        }))
+}
+
+/// A headless core of 1280 x 820 showing `SwitchBench` of `patches`, its
+/// batches applied to a screen.
+fn start_switch(patches: [String; 2]) -> (nsh_core::Core<nsh_core::ApproxTextEngine>, Screen) {
+    start_switch_in(820.0, patches)
+}
+
+/// [`start_switch`] in a core `height` points tall.
+fn start_switch_in(
+    height: f32,
+    patches: [String; 2],
+) -> (nsh_core::Core<nsh_core::ApproxTextEngine>, Screen) {
+    SWITCH_PATCHES.with(|p| *p.borrow_mut() = patches);
+    let mut core = nsh_core::Core::new(
+        nsh_core::ApproxTextEngine,
+        Size::new(px(1280.0), px(height)),
+    );
+    core.mount_root(&nsh_testing::windowed_root::<SwitchBench>());
+    let mut screen = Screen::default();
+    screen.apply(&core.commit().expect("the first frame"));
+    pump_screen(&mut core, &mut screen);
+    (core, screen)
+}
+
+/// Presses the view `selector` names.
+fn press_on(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &Screen,
+    selector: &str,
+) {
+    let id = screen
+        .press_target(selector)
+        .unwrap()
+        .expect("a view to press");
+    assert!(core.component_event(
+        id,
+        nsh_core::EventKind::Press,
+        &nsh_core::EventPayload::None
+    ));
+}
+
+/// Commits until none comes, applying each batch to `screen`. Returns the
+/// views those batches created and destroyed.
+fn pump_screen(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &mut Screen,
+) -> (usize, usize) {
+    let (mut created, mut destroyed) = (0, 0);
+    let mut events = Vec::new();
+    loop {
+        if let Some(batch) = core.commit() {
+            for item in &batch.items {
+                match item {
+                    MountItem::Create { .. } => created += 1,
+                    MountItem::Delete { .. } => destroyed += 1,
+                    _ => {}
+                }
+            }
+            screen.apply(&batch);
+        }
+        core.take_events(&mut events);
+        if events.is_empty() {
+            return (created, destroyed);
+        }
+        deliver(core, &mut events);
+    }
+}
+
+/// Delivers the next frame: what waits for it runs and commits, as the
+/// platform's frame then the engine's commit do. Returns the views the
+/// commits created and destroyed.
+fn next_frame_screen(
+    core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
+    screen: &mut Screen,
+) -> (usize, usize) {
+    core.run_component_tasks();
+    let before = pump_screen(core, screen);
+    core.run_frame(Instant::now());
+    core.run_component_tasks();
+    let after = pump_screen(core, screen);
+    (before.0 + after.0, before.1 + after.1)
+}
+
+/// Whether a text on screen contains `line`.
+fn has_line(screen: &Screen, line: &str) -> bool {
+    screen.texts().iter().any(|t| t.contains(line.trim()))
+}
+
+/// The lines of the bench patch on screen, as (hunk, line) pairs.
+fn bench_lines_on_screen(screen: &Screen, hunks: usize) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    for hunk in 0..hunks {
+        for k in 0..100 {
+            if has_line(screen, &bench_line(hunk, k)) {
+                lines.push((hunk, k));
+            }
+        }
+    }
+    lines
+}
+
+/// The rows main makes in the same bench (the 5000-line patch on a 820-point
+/// view, 41 rows in view): after the open from line 0 of the first hunk to
+/// line 2 of the second (rows 0..102), and after a first page down from line
+/// 19 of the first to line 85 of the second (rows 20..188). The view makes at
+/// least those: a reader scrolling at once finds no less ready than on main
+/// (the test passes on main's build of the bench alike).
+#[test]
+fn an_open_and_a_first_scroll_make_at_least_the_rows_main_makes() {
+    let (mut core, mut screen) = start_switch([bench_patch(50), bench_patch(1)]);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    let lines = bench_lines_on_screen(&screen, 3);
+    assert_eq!(lines.first(), Some(&(0, 0)), "after the open");
+    assert!(lines.last() >= Some(&(1, 2)), "after the open: {lines:?}");
+    press_on(&mut core, &screen, "id:page");
+    pump_screen(&mut core, &mut screen);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    let lines = bench_lines_on_screen(&screen, 3);
+    assert!(
+        lines.first() <= Some(&(0, 19)),
+        "after the scroll: {lines:?}"
+    );
+    assert!(
+        lines.last() >= Some(&(1, 85)),
+        "after the scroll: {lines:?}"
+    );
+}
+
+/// `cargo test --release -p nsh-base --test base bench_diff_first_scroll --
+/// --ignored --nocapture`: the first scroll by a page (820 points) right
+/// after a long patch opened, which makes the rows the reach left out. A
+/// view mounted with the 5000-line patch, and one switched to the 3000-line
+/// patch from the 100-line one, 15 times each: the press's time to the last
+/// commit and the views it created.
+#[test]
+#[ignore = "a benchmark; run it in release with --ignored --nocapture"]
+fn bench_diff_first_scroll() {
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    for name in ["fresh", "switch"] {
+        let (mut times, mut second, mut third) = (Vec::new(), Vec::new(), Vec::new());
+        for run in 0..15 {
+            let (mut core, mut screen) = if name == "fresh" {
+                start_switch([bench_patch(50), bench_patch(1)])
+            } else {
+                let (mut core, mut screen) = start_switch([bench_patch(1), bench_patch(30)]);
+                press_on(&mut core, &screen, "id:switch");
+                pump_screen(&mut core, &mut screen);
+                (core, screen)
+            };
+            for _ in 0..3 {
+                next_frame_screen(&mut core, &mut screen);
+            }
+            let start = Instant::now();
+            press_on(&mut core, &screen, "id:page");
+            let (mut created, _) = pump_screen(&mut core, &mut screen);
+            created += next_frame_screen(&mut core, &mut screen).0;
+            let wall = start.elapsed();
+            println!(
+                "{name} {run:>2}: first scroll {:>8.3} ms, {created} views created",
+                ms(wall)
+            );
+            times.push(wall);
+            // The pages after it, as a reader's next steps: each moves on.
+            for (n, target, later) in [
+                ("second", "id:page2", &mut second),
+                ("third", "id:page3", &mut third),
+            ] {
+                let start = Instant::now();
+                press_on(&mut core, &screen, target);
+                let (created, _) = pump_screen(&mut core, &mut screen);
+                let created = created + next_frame_screen(&mut core, &mut screen).0;
+                let wall = start.elapsed();
+                println!(
+                    "{n} {name} {run:>2}: {n} scroll {:>8.3} ms, {created} views created",
+                    ms(wall)
+                );
+                later.push(wall);
+            }
+        }
+        times.sort();
+        second.sort();
+        third.sort();
+        println!(
+            "median ms: first scroll after {name} {:.3}",
+            ms(times[times.len() / 2])
+        );
+        println!(
+            "median ms: second scroll after {name} {:.3} | third {:.3}",
+            ms(second[second.len() / 2]),
+            ms(third[third.len() / 2])
+        );
+    }
 }
