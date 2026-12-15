@@ -25,28 +25,21 @@ const LEAD_STEPS: usize = 3;
 const LEAD_MAX: usize = 8;
 
 /// The rows to make first for content just shown, with `visible` of `count`
-/// rows in view: those and a lead of `MIN_AHEAD / 2` (8) rows each side, and
-/// the rows `made` before where they touch these (kept, they change in
-/// place; dropped now, they would be made again a frame later); all of them,
-/// when they hold the rows in view. The rest of the reach (`RowWindow::rows`,
-/// as ever) follows a frame later.
+/// rows in view: those, and the rows `made` before where they touch them
+/// (kept, they change in place; dropped now, they would be made again a frame
+/// later). The rest of the reach (`RowWindow::rows`, as ever) follows a frame
+/// later.
 pub(crate) fn opening_rows(
     visible: Range<usize>,
     count: usize,
     made: Range<usize>,
 ) -> Range<usize> {
-    let lead = MIN_AHEAD / 2;
-    let start = visible.start.saturating_sub(lead).min(count);
-    let end = (visible.end + lead).min(count);
+    let visible = visible.start.min(count)..visible.end.min(count);
     let made = made.start.min(count)..made.end.min(count);
-    // The viewport measured shows no row the rows made do not hold.
-    if made.start < made.end && made.start <= visible.start && visible.end <= made.end {
-        return made;
-    }
-    if made.start < made.end && made.start <= end && start <= made.end {
-        made.start.min(start)..made.end.max(end)
+    if made.start < made.end && made.start <= visible.end && visible.start <= made.end {
+        made.start.min(visible.start)..made.end.max(visible.end)
     } else {
-        start..end
+        visible
     }
 }
 
@@ -212,17 +205,18 @@ mod tests {
     }
 
     #[test]
-    fn an_opening_is_the_rows_in_view_a_lead_and_the_rows_made_that_touch_them() {
-        // Nothing made yet: the rows in view and half the reach each side.
-        assert_eq!(opening_rows(100..140, 1000, 0..0), 92..148);
-        assert_eq!(opening_rows(0..40, 1000, 0..0), 0..48);
-        assert_eq!(opening_rows(990..1000, 1000, 0..0), 982..1000);
+    fn an_opening_is_the_rows_in_view_and_the_rows_made_that_touch_them() {
+        // Nothing made yet: the rows in view.
+        assert_eq!(opening_rows(100..140, 1000, 0..0), 100..140);
+        assert_eq!(opening_rows(0..40, 1000, 0..0), 0..40);
+        assert_eq!(opening_rows(990..1000, 1000, 0..0), 990..1000);
         // Rows made that touch them stay, as far as the content goes.
         assert_eq!(opening_rows(100..140, 1000, 80..200), 80..200);
+        assert_eq!(opening_rows(100..140, 1000, 120..200), 100..200);
         assert_eq!(opening_rows(100..140, 150, 80..200), 80..150);
         // Rows made far from them do not: made again, they would be changed
         // for rows nobody sees.
-        assert_eq!(opening_rows(500..540, 1000, 80..200), 492..548);
+        assert_eq!(opening_rows(500..540, 1000, 80..200), 500..540);
     }
 
     #[test]

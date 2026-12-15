@@ -990,9 +990,9 @@ pub(crate) struct Dv {
     /// The rows last returned: the ones made, which a new patch's first
     /// frame keeps where they touch its rows.
     rows_made: Rc<Cell<(usize, usize)>>,
-    /// A new patch shows: its first frame makes the rows in view, a short
-    /// lead and the rows made before that touch them; the reach around them
-    /// follows on the next frame.
+    /// A new patch shows: its first frame makes the rows in view and the rows
+    /// made before that touch them; the reach around them follows on the next
+    /// frame.
     first_frame: Rc<Cell<bool>>,
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
@@ -1070,11 +1070,11 @@ impl Dv {
         });
     }
 
-    /// Makes the rows a steady view makes for the patch just shown (the rows
-    /// the first frame left out, which is the whole reach: the same rows the
-    /// frame before it would have made, so a scroll finds what it always
-    /// did). The view renders again only when that changes the rows; the
-    /// rows made are kept, and a highlight is due for the new ones.
+    /// Makes the rows a steady view makes for the patch just shown: the
+    /// reach its first frame left out, the rows a view makes without a first
+    /// frame, so a scroll finds what it always did. The view renders again
+    /// only when that changes the rows; the rows made are kept, and a
+    /// highlight is due for the new ones.
     fn settle_reach(&self) {
         let made = self.rows_made.get();
         let rows = untracked(|| self.visible_rows());
@@ -1218,15 +1218,20 @@ impl Dv {
     /// The rows in view, and a few around them.
     pub(crate) fn visible_rows(&self) -> Range<usize> {
         self.geo.get();
-        let rows = if self.first_frame.get() {
-            self.opening_rows()
-        } else {
+        // The window moves as it always did, first frame or not, so that it
+        // holds the rows the steady rule makes once the first frame is past.
+        let steady = {
             let st = self.st.borrow();
             let lh = st.font.line_height.max(px(1.0));
             let y = (self.content_scroll_y.get() - self.content_inset().top).max(Points::ZERO);
             let height = self.viewport.get().height.max(lh * 40.0);
             let visible = st.geometry.range(y, height, 0);
             self.rows_window.rows(visible, st.geometry.rows())
+        };
+        let rows = if self.first_frame.get() {
+            self.opening_rows()
+        } else {
+            steady
         };
         self.rows_made.set((rows.start, rows.end));
         rows

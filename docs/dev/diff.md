@@ -96,10 +96,11 @@ one for `unified`), each a gutter of line numbers (two columns in `unified`: old
 `Scroll` of the text, and over them the separators and the app's hunk actions. Only the rows in view are made, plus half
 a viewport (at least 16 rows) on each side, with at least 40 rows' height before the viewport is known, in a window
 that stays put while it covers the rows in view (`RowWindow`, as the `Editor`'s); `each` keeps the rows that stay in
-it. A new patch makes less at first: its first frame has the rows in view for the viewport as measured, a lead of 8 rows
-(`MIN_AHEAD / 2`) on each side and the rows made before it where they touch these (`window::opening_rows`); the rest of
-the window, the rows the plain rule (`RowWindow::rows`) makes, follows in the commit after the next frame
-(`reach_after_next_frame`, `settle_reach`), so a scroll finds the rows ready as it would have without the first frame.
+it. A new patch makes less at first: its first frame has the rows in view for the viewport as measured and the rows made
+before it where they touch these (`window::opening_rows`); the rest of the window, the rows the plain rule
+(`RowWindow::rows`) makes, follows in the commit after the next frame (`reach_after_next_frame`, `settle_reach`), so a
+scroll finds the rows ready as it would have without the first frame. The window moves as it always did, first frame or
+not; only the rows the frame makes differ.
 A row's text is one `Text` of spans per wrapped line: runs of one syntax token and one inline state
 (`controller::spans`). Widths and rows are measured in the font as drawn: the app's `fontSize` and `lineHeight` grown by
 the user's text size (`fontScale`), as the core grows every text's (`controller::drawn_font`; the view's styles keep the

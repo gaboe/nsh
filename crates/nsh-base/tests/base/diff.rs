@@ -2649,29 +2649,29 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
     let first_commit = core.work_counts();
     let in_view = core.work_counts().since(before).mount_items;
     pump_screen(&mut core, &mut screen);
-    // The first commit: the rows in view (41 of 20 points in 820) and a
-    // lead of 8 below them, not the reach.
-    for k in [0, 20, 40, 47] {
+    // The first commit: the rows in view (41 of 20 points in 820), not the
+    // reach.
+    for k in [0, 20, 38] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} before the frame"
         );
     }
-    for k in [60, 95] {
+    for k in [47, 60, 95] {
         assert!(
             !has_line(&screen, &bench_line(0, k)),
             "line {k} before the frame"
         );
     }
     // The tasks ran once, the frame not yet: the reach waits for it, and the
-    // viewport the first layout measured makes no row the first commit did
-    // not (a row or two more in view is within the rows made).
+    // viewport the first layout measured makes no more than the row or two it
+    // shows beyond the 40 a view assumes before its layout.
+    let first_layouts = first_commit.since(before).layouts;
     core.run_component_tasks();
     pump_screen(&mut core, &mut screen);
-    assert_eq!(
-        core.work_counts().since(first_commit).layouts,
-        0,
-        "the measured viewport laid out rows again"
+    assert!(
+        core.work_counts().since(first_commit).layouts * 10 < first_layouts,
+        "the measured viewport laid out many rows again"
     );
     for k in [60, 95] {
         assert!(
@@ -2679,9 +2679,9 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
             "line {k} after the tasks ran, before the frame"
         );
     }
-    // One frame later: the reach a view makes for 41 rows in view (a viewport
-    // and a half ahead: rows 0..102, as it was made before the first frame
-    // left it out), no less and no more.
+    // One frame later: the reach a view makes (a viewport and a half ahead of
+    // the 40 rows it assumes before its layout: rows 0..100), no less and no
+    // more.
     next_frame_screen(&mut core, &mut screen);
     for k in [0, 48, 60, 95] {
         assert!(
@@ -2909,21 +2909,22 @@ fn a_taller_window_makes_its_rows_in_view_before_the_frame_and_the_reach_after()
         &nsh_core::EventPayload::None
     ));
     pump_screen(&mut core, &mut screen);
-    // 51 rows of 20 points in 1000, and a lead of 8.
-    for k in [0, 30, 50, 56] {
+    // 51 rows of 20 points in 1000.
+    for k in [0, 30, 48] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} before the frame"
         );
     }
-    for k in [75, 95] {
+    for k in [56, 75, 95] {
         assert!(
             !has_line(&screen, &bench_line(0, k)),
             "line {k} before the frame"
         );
     }
     next_frame_screen(&mut core, &mut screen);
-    // 51 rows in view and a viewport and a half ahead: rows 0..127.
+    // The window made for the 40 rows assumed before the layout holds the 51
+    // measured with their margin: rows 0..100.
     for k in [75, 95] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
@@ -2931,8 +2932,8 @@ fn a_taller_window_makes_its_rows_in_view_before_the_frame_and_the_reach_after()
         );
     }
     assert!(
-        has_line(&screen, &bench_line(1, 20)) && !has_line(&screen, &bench_line(1, 40)),
-        "the reach is a viewport and a half"
+        !has_line(&screen, &bench_line(1, 5)),
+        "the reach is that of the rows assumed"
     );
 }
 
@@ -3060,11 +3061,11 @@ fn a_low_viewport_makes_the_steady_reach_without_a_scroll() {
     );
 }
 
-/// A view that mounts 900 points tall (45 rows, 41 assumed before the
-/// layout): the rows made first fit the measure, its reach is planned for
-/// it (a viewport and a half ahead), and the frame after makes no more.
+/// A view that mounts 900 points tall (45 rows, 40 assumed before the
+/// layout): the window made for the rows assumed holds them, as on main, and
+/// the frame after makes no more.
 #[test]
-fn a_tall_viewport_makes_a_viewport_and_a_half_of_reach_without_a_scroll() {
+fn a_tall_viewport_keeps_the_window_made_for_the_rows_assumed() {
     let (mut core, mut screen, host) = open_bench(900.0);
     assert!(core.component_event(
         host,
@@ -3082,8 +3083,8 @@ fn a_tall_viewport_makes_a_viewport_and_a_half_of_reach_without_a_scroll() {
         );
     }
     assert!(
-        has_line(&screen, &bench_line(1, 5)) && !has_line(&screen, &bench_line(1, 30)),
-        "the reach is a viewport and a half, no scroll made more"
+        !has_line(&screen, &bench_line(1, 5)),
+        "the window made for the 40 rows assumed holds the 45 measured, as on main"
     );
 }
 
