@@ -112,8 +112,6 @@ pub(crate) fn parse_patch(text: &str) -> Result<Vec<FilePatch<'_>>, String> {
             let header_line = i + 1;
             let mut hunk = hunk_header(line).map_err(|error| format!("line {}: {error}", i + 1))?;
             let (mut old_left, mut new_left) = (hunk.old_count, hunk.new_count);
-            hunk.lines
-                .reserve((old_left + new_left).min(lines.len() - i));
             while let Some(&next) = lines.get(i + 1) {
                 if old_left == 0 && new_left == 0 && !next.starts_with('\\') {
                     break;
@@ -923,6 +921,14 @@ index 1..2 100644
         assert!(more.starts_with("line 5:"), "{more}");
         assert_eq!(parse_patch("").unwrap(), vec![]);
         assert_eq!(parse_patch("just some text\n").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn huge_hunk_counts_end_early_without_a_panic() {
+        let max = usize::MAX;
+        let patch = format!("--- a\n+++ b\n@@ -1,{max} +1,{max} @@\n a\n");
+        let error = parse_patch(&patch).unwrap_err();
+        assert!(error.contains("ends early"), "{error}");
     }
 
     #[test]
