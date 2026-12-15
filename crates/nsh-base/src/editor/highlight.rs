@@ -1494,7 +1494,7 @@ mod tests {
             ("constant.builtin", Some(T::Number)),
             ("number", Some(T::Number)),
             ("property", Some(T::Attr)),
-            ("variable.parameter", Some(T::Attr)),
+            ("variable.parameter", None),
             ("variable", None),
             ("punctuation.bracket", None),
             ("operator", None),

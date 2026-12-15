@@ -281,12 +281,10 @@ impl EditorToken {
             EditorToken::Deletion
         } else if any(&[
             "variable.builtin",
-            "variable.parameter",
             "variable.member",
             "variable.other.member",
             "variable.other.property",
             "variable.language",
-            "parameter",
             "property",
             "field",
             "attribute",
