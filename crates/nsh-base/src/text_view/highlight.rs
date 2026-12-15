@@ -655,6 +655,20 @@ mod syntect_highlighter {
         }
 
         #[test]
+        fn csharp_types_attributes_and_methods_take_their_tokens() {
+            let cs = "[Obsolete]\npublic static IQueryable<Order> GetOrders(\n    Repository<Order, OrderId> orders,\n    Clock clock)\n{\n    var copy = new Repository<Order, OrderId>();\n    return orders.Query(clock);\n}\n";
+            let tokens = check("cs", cs);
+            assert_eq!(token_of(&tokens, cs, "public"), Some(Token::Keyword));
+            assert_eq!(token_of(&tokens, cs, "Obsolete"), Some(Token::Built));
+            assert_eq!(token_of(&tokens, cs, "IQueryable"), Some(Token::Built));
+            assert_eq!(token_of(&tokens, cs, "GetOrders"), Some(Token::Title));
+            assert_eq!(token_of(&tokens, cs, "Repository"), Some(Token::Built));
+            assert_eq!(token_of(&tokens, cs, "Clock"), Some(Token::Built));
+            assert_eq!(token_of(&tokens, cs, "orders"), Some(Token::Attr));
+            assert_eq!(token_of(&tokens, cs, "clock"), Some(Token::Attr));
+        }
+
+        #[test]
         fn aliases_find_syntaxes() {
             for language in [
                 "ts",
