@@ -68,9 +68,10 @@ impl Side {
         side
     }
 
-    fn replace_text(&mut self, text: &str) {
+    /// Whether the text changed.
+    fn replace_text(&mut self, text: &str) -> bool {
         if self.text == text {
-            return;
+            return false;
         }
         if let Some(highlighter) = &mut self.highlighter {
             super::highlight::edit(highlighter, &mut self.rope, &self.text, text);
@@ -84,6 +85,7 @@ impl Side {
             .map(|line| display_columns(self.line(line)))
             .max()
             .unwrap_or(0);
+        true
     }
 
     /// How many lines it has (a final line break makes none).
@@ -329,8 +331,9 @@ impl State {
         true
     }
 
-    /// Shows a patch's files, joined.
-    fn set_patch(&mut self, joined: Joined, ignore_whitespace: bool) {
+    /// Shows a patch's files, joined. Returns whether it is a new patch: not
+    /// the one on show again with another language or whitespace setting.
+    fn set_patch(&mut self, joined: Joined, ignore_whitespace: bool) -> bool {
         let Joined {
             old,
             new,
@@ -341,13 +344,14 @@ impl State {
             ..
         } = joined;
         self.model = model;
+        let mut opened = !self.patch;
         for (side, text, numbers, mut segments) in [
             (&mut self.old, old, numbers.0, segments.0),
             (&mut self.new, new, numbers.1, segments.1),
         ] {
             side.highlighter = None;
             files::retain_highlighters(&mut side.segments, &mut segments);
-            side.replace_text(&text);
+            opened |= side.replace_text(&text);
             side.numbers = numbers;
             side.segments = segments;
         }
@@ -357,6 +361,7 @@ impl State {
         self.inline.clear();
         self.pairs.clear();
         self.files.set(sections);
+        opened
     }
 
     fn set_syntax(&mut self, syntax: Syntax) -> bool {
@@ -1065,34 +1070,19 @@ impl Dv {
         });
     }
 
-    /// Plans the reach of the patch just shown for the viewport as measured,
-    /// around the rows its first frame made. The view renders again only
-    /// when that changes the rows, as a frame that changes none is no change.
+    /// Makes the rows a steady view makes for the patch just shown (the rows
+    /// the first frame left out, which is the whole reach: the same rows the
+    /// frame before it would have made, so a scroll finds what it always
+    /// did). The view renders again only when that changes the rows; the
+    /// rows made are kept, and a highlight is due for the new ones.
     fn settle_reach(&self) {
-        let (start, end) = self.rows_made.get();
-        let (visible, count) = (self.measured_rows(), self.st.borrow().geometry.rows());
-        self.rows_window.settle(&visible, count, &(start..end));
-        if untracked(|| self.visible_rows()) != (start..end) {
+        let made = self.rows_made.get();
+        let rows = untracked(|| self.visible_rows());
+        if (rows.start, rows.end) != made {
             self.reach.update(|r| *r += 1);
-        }
-    }
-
-    /// The rows in view and the rows there are, as a steady view makes them:
-    /// the viewport's height, or 40 rows when it is shorter or not measured.
-    fn steady_rows_in_view(&self) -> (Range<usize>, usize) {
-        let st = self.st.borrow();
-        let lh = st.font.line_height.max(px(1.0));
-        let y = (self.content_scroll_y.get() - self.content_inset().top).max(Points::ZERO);
-        let height = self.viewport.get().height.max(lh * 40.0);
-        (st.geometry.range(y, height, 0), st.geometry.rows())
-    }
-
-    /// Takes the rows returned as the rows made. A highlight is due when they
-    /// grow: the rows may be a file the highlight left out.
-    fn made(&self, rows: &Range<usize>) {
-        let (start, end) = self.rows_made.replace((rows.start, rows.end));
-        if rows.start < start || end < rows.end {
-            self.schedule_highlight();
+            if self.st.borrow().highlighted() {
+                self.schedule_highlight();
+            }
         }
     }
 
@@ -1160,11 +1150,7 @@ impl Dv {
                         let name = language.map(|l| l.to_string()).or(joined.path.clone());
                         let syntax_changed =
                             st.set_syntax(languages::resolve(name.as_deref().unwrap_or("")).1);
-                        // Another language or whitespace setting of the
-                        // patch on show is no new patch.
-                        let opened =
-                            !(st.patch && st.old.text == joined.old && st.new.text == joined.new);
-                        st.set_patch(joined, ignore_whitespace);
+                        let opened = st.set_patch(joined, ignore_whitespace);
                         (true, syntax_changed, opened)
                     }
                     (old, new, _) => {
@@ -1235,15 +1221,14 @@ impl Dv {
         let rows = if self.first_frame.get() {
             self.opening_rows()
         } else {
-            let (visible, count) = self.steady_rows_in_view();
-            if self.rows_window.is_open() {
-                self.rows_window
-                    .rows_settled(&self.measured_rows(), visible, count)
-            } else {
-                self.rows_window.rows(visible, count)
-            }
+            let st = self.st.borrow();
+            let lh = st.font.line_height.max(px(1.0));
+            let y = (self.content_scroll_y.get() - self.content_inset().top).max(Points::ZERO);
+            let height = self.viewport.get().height.max(lh * 40.0);
+            let visible = st.geometry.range(y, height, 0);
+            self.rows_window.rows(visible, st.geometry.rows())
         };
-        self.made(&rows);
+        self.rows_made.set((rows.start, rows.end));
         rows
     }
 

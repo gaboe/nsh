@@ -2394,6 +2394,16 @@ fn SwitchBench() -> impl IntoElement {
                 api.set_scroll_offset(point(px(0.0), px(820.0)));
             }
         }))
+        .child(button("page2").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(1640.0)));
+            }
+        }))
+        .child(button("page3").on_press(move || {
+            if let Some(api) = dv.api::<DiffViewApi>() {
+                api.set_scroll_offset(point(px(0.0), px(2460.0)));
+            }
+        }))
         .child(button("near").on_press(move || {
             if let Some(api) = dv.api::<DiffViewApi>() {
                 api.set_scroll_offset(point(px(0.0), px(40.0)));
@@ -2538,6 +2548,50 @@ fn rows_patch(rows: usize) -> String {
     format!("@@ -1,{old} +1,{new} @@\n{body}")
 }
 
+/// The lines of the bench patch on screen, as (hunk, line) pairs.
+fn bench_lines_on_screen(screen: &Screen, hunks: usize) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    for hunk in 0..hunks {
+        for k in 0..100 {
+            if has_line(screen, &bench_line(hunk, k)) {
+                lines.push((hunk, k));
+            }
+        }
+    }
+    lines
+}
+
+/// The rows main makes in the same bench (the 5000-line patch on a 820-point
+/// view, 41 rows in view): after the open from line 0 of the first hunk to
+/// line 2 of the second (rows 0..102), and after a first page down from line
+/// 19 of the first to line 85 of the second (rows 20..188). The view makes at
+/// least those: a reader scrolling at once finds no less ready than on main
+/// (the test passes on main's build of the bench alike).
+#[test]
+fn an_open_and_a_first_scroll_make_at_least_the_rows_main_makes() {
+    let (mut core, mut screen) = start_switch([bench_patch(50), bench_patch(1)]);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    let lines = bench_lines_on_screen(&screen, 3);
+    assert_eq!(lines.first(), Some(&(0, 0)), "after the open");
+    assert!(lines.last() >= Some(&(1, 2)), "after the open: {lines:?}");
+    press_on(&mut core, &screen, "id:page");
+    pump_screen(&mut core, &mut screen);
+    for _ in 0..3 {
+        next_frame_screen(&mut core, &mut screen);
+    }
+    let lines = bench_lines_on_screen(&screen, 3);
+    assert!(
+        lines.first() <= Some(&(0, 19)),
+        "after the scroll: {lines:?}"
+    );
+    assert!(
+        lines.last() >= Some(&(1, 85)),
+        "after the scroll: {lines:?}"
+    );
+}
+
 /// A new patch makes the rows in view first, and the reach around them on
 /// the next frame.
 #[test]
@@ -2606,18 +2660,19 @@ fn a_new_patch_makes_the_rows_in_view_first_and_the_reach_on_the_next_frame() {
             "line {k} after the tasks ran, before the frame"
         );
     }
-    // One frame later: the reach, half a page each side of the rows in view
-    // (the rest follows a scroll).
+    // One frame later: the reach a view makes for 41 rows in view (a viewport
+    // and a half ahead: rows 0..102, as it was made before the first frame
+    // left it out), no less and no more.
     next_frame_screen(&mut core, &mut screen);
-    for k in [0, 48, 60] {
+    for k in [0, 48, 60, 95] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} after one frame"
         );
     }
     assert!(
-        !has_line(&screen, &bench_line(0, 95)),
-        "line 95 after one frame: the reach is half a page"
+        !has_line(&screen, &bench_line(1, 5)),
+        "line 105 after one frame: the reach is a viewport and a half"
     );
     assert!(!core.wants_frame(), "the reach took one frame");
     // The work share, apart from which rows: the first commit holds ~80%
@@ -2849,13 +2904,16 @@ fn a_taller_window_makes_its_rows_in_view_before_the_frame_and_the_reach_after()
         );
     }
     next_frame_screen(&mut core, &mut screen);
+    // 51 rows in view and a viewport and a half ahead: rows 0..127.
+    for k in [75, 95] {
+        assert!(
+            has_line(&screen, &bench_line(0, k)),
+            "line {k} after one frame"
+        );
+    }
     assert!(
-        has_line(&screen, &bench_line(0, 75)),
-        "line 75 after one frame"
-    );
-    assert!(
-        !has_line(&screen, &bench_line(0, 95)),
-        "line 95 after one frame: the reach is half a page"
+        has_line(&screen, &bench_line(1, 20)) && !has_line(&screen, &bench_line(1, 40)),
+        "the reach is a viewport and a half"
     );
 }
 
@@ -2893,10 +2951,13 @@ fn bench_diff_first_scroll() {
                 ms(wall)
             );
             times.push(wall);
-            // The pages after it, as a reader's next steps.
-            for (n, later) in [("second", &mut second), ("third", &mut third)] {
+            // The pages after it, as a reader's next steps: each moves on.
+            for (n, target, later) in [
+                ("second", "id:page2", &mut second),
+                ("third", "id:page3", &mut third),
+            ] {
                 let start = Instant::now();
-                press_on(&mut core, &screen, "id:page");
+                press_on(&mut core, &screen, target);
                 let (created, _) = pump_screen(&mut core, &mut screen);
                 let created = created + next_frame_screen(&mut core, &mut screen).0;
                 let wall = start.elapsed();
@@ -2957,36 +3018,34 @@ fn open_bench(
     (core, screen, host)
 }
 
-/// A view measured 400 points tall shows another patch: its reach is half the
-/// 21 rows in view and a margin of 4 each side (rows 0..35), and the frames
+/// A view measured 400 points tall shows another patch: its reach is that of
+/// the 40 rows a steady view assumes at least (rows 0..100), and the frames
 /// after make no more.
 #[test]
-fn a_low_viewport_makes_half_a_page_of_reach_without_a_scroll() {
+fn a_low_viewport_makes_the_steady_reach_without_a_scroll() {
     let (mut core, mut screen) = start_switch_in(400.0, [rows_patch(5), bench_patch(30)]);
     press_on(&mut core, &screen, "id:switch");
     pump_screen(&mut core, &mut screen);
     for _ in 0..3 {
         next_frame_screen(&mut core, &mut screen);
     }
-    for k in [0, 20, 30] {
+    for k in [0, 20, 30, 45, 75, 95] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} after the frames"
         );
     }
-    for k in [38, 45, 75, 95] {
-        assert!(
-            !has_line(&screen, &bench_line(0, k)),
-            "line {k} after the frames: no scroll made more"
-        );
-    }
+    assert!(
+        !has_line(&screen, &bench_line(1, 5)),
+        "line 105 after the frames: no scroll made more"
+    );
 }
 
 /// A view that mounts 900 points tall (45 rows, 41 assumed before the
 /// layout): the rows made first fit the measure, its reach is planned for
-/// it, and the frame after makes no more than that.
+/// it (a viewport and a half ahead), and the frame after makes no more.
 #[test]
-fn a_tall_viewport_makes_half_a_page_of_reach_without_a_scroll() {
+fn a_tall_viewport_makes_a_viewport_and_a_half_of_reach_without_a_scroll() {
     let (mut core, mut screen, host) = open_bench(900.0);
     assert!(core.component_event(
         host,
@@ -2997,47 +3056,15 @@ fn a_tall_viewport_makes_half_a_page_of_reach_without_a_scroll() {
     for _ in 0..3 {
         next_frame_screen(&mut core, &mut screen);
     }
-    for k in [0, 50, 65] {
+    for k in [0, 50, 65, 95] {
         assert!(
             has_line(&screen, &bench_line(0, k)),
             "line {k} after the frames"
         );
     }
-    for k in [90, 100, 110] {
-        assert!(
-            !has_line(&screen, &bench_line(0, k)),
-            "line {k} after the frames: the reach is half a page, no scroll made more"
-        );
-    }
-}
-
-/// A long file scrolled a little and back, then a patch of 90 rows: the
-/// first frame makes the rows the window made kept (more than the 65 a
-/// window made anew reaches), and the next frame keeps them all.
-#[test]
-fn a_switch_to_a_shorter_file_keeps_its_rows_on_the_next_frame() {
-    let (mut core, mut screen) = start_switch([bench_patch(30), rows_patch(90)]);
-    for target in ["id:near", "id:top"] {
-        press_on(&mut core, &screen, target);
-        pump_screen(&mut core, &mut screen);
-        next_frame_screen(&mut core, &mut screen);
-    }
-    press_on(&mut core, &screen, "id:switch");
-    pump_screen(&mut core, &mut screen);
-    let shown = |screen: &Screen| -> Vec<usize> {
-        (0..90)
-            .filter(|k| has_line(screen, &format!("short line {k:02}")))
-            .collect()
-    };
-    let kept = shown(&screen);
-    assert!(kept.len() > 65, "the first commit made {} rows", kept.len());
-    for _ in 0..3 {
-        next_frame_screen(&mut core, &mut screen);
-    }
-    let after = shown(&screen);
     assert!(
-        kept.iter().all(|k| after.contains(k)),
-        "the frames dropped rows: {kept:?} then {after:?}"
+        has_line(&screen, &bench_line(1, 5)) && !has_line(&screen, &bench_line(1, 30)),
+        "the reach is a viewport and a half, no scroll made more"
     );
 }
 
@@ -3141,23 +3168,6 @@ fn a_file_the_reach_brings_in_is_highlighted_without_a_scroll() {
     );
 }
 
-/// A second file a taller viewport shows is highlighted without a scroll.
-#[test]
-fn a_file_a_taller_viewport_shows_is_highlighted_without_a_scroll() {
-    let _case = HIGHLIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut app = start_highlight(70, 400.0);
-    app.wait(std::time::Duration::from_millis(500)).unwrap();
-    assert!(
-        line_colors(app.screen(), "fn main() {").is_none(),
-        "the Rust file is out of the low viewport's reach"
-    );
-    app.press("id:grow").unwrap();
-    assert!(
-        rust_line_highlighted(&mut app),
-        "the Rust file the taller viewport shows is not highlighted"
-    );
-}
-
 /// A view measured 400 points tall (the steady rule: 40 rows at least) after
 /// a patch opened and a short scroll: the rows a drag to 840 points shows
 /// are made before it lands, as a view that never opened a patch makes them.
@@ -3181,45 +3191,6 @@ fn a_low_viewport_makes_the_rows_a_drag_after_a_short_scroll_shows() {
             "line {k} made before the drag lands"
         );
     }
-}
-
-/// A scroll down by 800 points three times, then a switch to another long
-/// patch at that offset: the next frame keeps the rows the first frame kept
-/// (more than the window at rest holds).
-#[test]
-fn a_switch_after_fast_scrolls_keeps_the_rows_on_the_next_frame() {
-    let (old, changed) = (bench_line(1, 70), "        a changed line");
-    let other = bench_patch(30).replace(old.as_str(), changed);
-    let (mut core, mut screen) = start_switch([bench_patch(30), other]);
-    for target in [
-        "id:at800",
-        "id:at1600",
-        "id:at2400",
-        "id:forth",
-        "id:scroll",
-        "id:forth",
-    ] {
-        press_on(&mut core, &screen, target);
-        pump_screen(&mut core, &mut screen);
-    }
-    let before_switch = screen.texts().len();
-    press_on(&mut core, &screen, "id:switch");
-    let first = pump_screen(&mut core, &mut screen);
-    assert_eq!(first.1, 0, "the first commit destroys no view");
-    let kept = screen.texts().len();
-    assert!(
-        kept >= before_switch,
-        "the first commit keeps the rows: {kept} of {before_switch}"
-    );
-    for _ in 0..3 {
-        let frame = next_frame_screen(&mut core, &mut screen);
-        assert_eq!(frame.1, 0, "a frame destroys no view");
-    }
-    assert!(
-        screen.texts().len() >= kept,
-        "the frames dropped rows: {} of {kept}",
-        screen.texts().len()
-    );
 }
 
 /// The rows a switch kept after fast scrolls stay when the viewport then
@@ -3250,60 +3221,5 @@ fn a_switch_after_fast_scrolls_keeps_the_rows_when_the_viewport_shrinks() {
         screen.texts().len() >= kept,
         "the shrink dropped rows: {} of {kept}",
         screen.texts().len()
-    );
-}
-
-/// A view of long lines at a narrow width, wrapping: widening it unwraps
-/// them, and the Rust file after them comes into the rows made.
-#[component]
-fn WrapApp() -> impl IntoElement {
-    let (rows, _) = *HIGHLIGHT_CASE.lock().unwrap();
-    let width = signal(300.0f32);
-    view()
-        .w(px(1600.0))
-        .h(px(1300.0))
-        .child(
-            view().w(move || px(width.get())).h(px(400.0)).child(
-                diff_view()
-                    .patch(plain_then_rust_patch_long(rows))
-                    .layout(DiffLayout::Unified)
-                    .soft_wrap(true)
-                    .size_full(),
-            ),
-        )
-        .child(
-            view()
-                .test_id("widen")
-                .w(px(20.0))
-                .h(px(20.0))
-                .on_press(move || width.set(1500.0)),
-        )
-}
-
-/// [`plain_then_rust_patch` with lines of 120 characters.
-fn plain_then_rust_patch_long(rows: usize) -> String {
-    plain_then_rust_patch(rows).replace("plain line", &format!("plain line {}", "w".repeat(120)))
-}
-
-/// A width change that unwraps the lines makes new rows without a scroll or a
-/// height change: the file they bring in is highlighted all the same.
-#[test]
-fn a_file_a_wider_view_shows_is_highlighted_without_a_scroll() {
-    let _case = HIGHLIGHT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    *HIGHLIGHT_CASE.lock().unwrap() = (60, 400.0);
-    let config = EngineConfig {
-        viewport: Size::new(px(1600.0), px(1300.0)),
-        ..EngineConfig::new(nsh_testing::windowed_root::<WrapApp>())
-    };
-    let mut app = Headless::start(config).expect("the engine starts");
-    app.wait(std::time::Duration::from_millis(500)).unwrap();
-    assert!(
-        line_colors(app.screen(), "fn main() {").is_none(),
-        "the Rust file is out of the narrow view's rows"
-    );
-    app.press("id:widen").unwrap();
-    assert!(
-        rust_line_highlighted(&mut app),
-        "the Rust file the wider view shows is not highlighted"
     );
 }

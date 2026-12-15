@@ -25,11 +25,11 @@ const LEAD_STEPS: usize = 3;
 const LEAD_MAX: usize = 8;
 
 /// The rows to make first for content just shown, with `visible` of `count`
-/// rows in view: those and a lead of `MIN_AHEAD / 2` (8) rows each side (not
-/// the `MARGIN` of 4 that `settle` plans around half a page), and the rows
-/// `made` before where they touch these (kept, they change in place; dropped
-/// now, they would be made again a frame later); all of them, when they
-/// hold the rows in view.
+/// rows in view: those and a lead of `MIN_AHEAD / 2` (8) rows each side, and
+/// the rows `made` before where they touch these (kept, they change in
+/// place; dropped now, they would be made again a frame later); all of them,
+/// when they hold the rows in view. The rest of the reach (`RowWindow::rows`,
+/// as ever) follows a frame later.
 pub(crate) fn opening_rows(
     visible: Range<usize>,
     count: usize,
@@ -72,9 +72,6 @@ struct Window {
     last: usize,
     /// How much further it reached ahead for the scroll's speed.
     lead: usize,
-    /// The rows in view a settled window was planned for, while no call has
-    /// seen other rows in view: `rows_settled` returns it as it is.
-    open: Option<(usize, usize)>,
 }
 
 impl Default for RowWindow {
@@ -109,58 +106,6 @@ impl RowWindow {
             ahead: 0,
             follow: true,
         }
-    }
-
-    /// Plans the window of content just shown after its first frame, with
-    /// `visible` of `count` rows in view as measured and `made` the rows of
-    /// that frame: the rows in view and half a page and a margin past each
-    /// edge, no further, and `made` too. `rows_settled` returns it while the
-    /// rows in view stay; a longer reach is made when the viewport moves and
-    /// finds it needed.
-    pub(crate) fn settle(&self, visible: &Range<usize>, count: usize, made: &Range<usize>) {
-        self.rows(visible.clone(), count);
-        let mut w = self.window.get();
-        let margin = (visible.len() / 2).max(self.margin) + self.margin;
-        w.start = visible.start.saturating_sub(margin).min(count);
-        w.end = (visible.end + margin).min(count);
-        if made.start < made.end {
-            w.start = w.start.min(made.start);
-            w.end = w.end.max(made.end.min(count));
-        }
-        // The lead the window had stays: it is what `rows` keeps the window
-        // by when the rows in view change.
-        w.open = Some((visible.start, visible.end));
-        self.window.set(w);
-    }
-
-    /// Whether a settled window waits for the rows in view to change.
-    pub(crate) fn is_open(&self) -> bool {
-        self.window.get().open.is_some()
-    }
-
-    /// The rows to make with `visible` of `count` rows in view, for a window
-    /// settled: the window itself while `measured` rows are in view, as when
-    /// it settled. Any other time the rows are `rows`', which keeps the
-    /// window only as far as the lead it had before it settled allows.
-    pub(crate) fn rows_settled(
-        &self,
-        measured: &Range<usize>,
-        visible: Range<usize>,
-        count: usize,
-    ) -> Range<usize> {
-        let mut w = self.window.get();
-        if let Some(open) = w.open {
-            if open == (measured.start, measured.end) && w.end <= count {
-                return w.start..w.end;
-            }
-            // The first move from the settled window is a jump, not yet a
-            // scroll's speed: it makes the reach of a window at rest, with
-            // no lead for it.
-            w.open = None;
-            w.last = visible.start;
-            self.window.set(w);
-        }
-        self.rows(visible, count)
     }
 
     /// The rows to make with `visible` of `count` rows in view: the
@@ -228,7 +173,6 @@ impl RowWindow {
             first: visible.start,
             last: visible.start,
             lead,
-            open: None,
         });
         start..end
     }
@@ -279,81 +223,6 @@ mod tests {
         // Rows made far from them do not: made again, they would be changed
         // for rows nobody sees.
         assert_eq!(opening_rows(500..540, 1000, 80..200), 492..548);
-    }
-
-    #[test]
-    fn a_settled_window_reaches_half_a_page_and_a_margin_and_the_scroll_the_rest() {
-        let w = RowWindow::default();
-        w.settle(&(0..40), 1000, &(0..48));
-        // Kept for the next frame's slightly taller view, not made anew.
-        assert_eq!(w.rows(0..41, 1000), 0..64);
-        assert_eq!(w.rows(0..42, 1000), 0..64);
-        // The viewport moving past it makes the full reach.
-        assert_eq!(w.rows(30..72, 1000), 9..177);
-        // In the middle of the rows too.
-        let w = RowWindow::default();
-        w.settle(&(100..140), 1000, &(92..148));
-        assert_eq!(w.rows(100..140, 1000), 76..164);
-    }
-
-    #[test]
-    fn a_settled_window_keeps_the_rows_made_however_many() {
-        // Scrolled down far, then the rows of another patch made around
-        // them: 100..342, more than the window holds at rest.
-        let w = RowWindow::default();
-        w.settle(&(100..140), 1000, &(100..342));
-        assert_eq!(w.rows_settled(&(100..140), 100..140, 1000), 76..342);
-        assert_eq!(w.rows_settled(&(100..140), 100..141, 1000), 76..342);
-        // A shorter content: all its rows.
-        let w = RowWindow::default();
-        w.settle(&(0..41), 90, &(0..49));
-        assert_eq!(w.rows_settled(&(0..41), 0..41, 90), 0..65);
-        w.settle(&(0..41), 90, &(0..90));
-        assert_eq!(w.rows_settled(&(0..41), 0..41, 90), 0..90);
-    }
-
-    #[test]
-    fn a_settled_window_stays_while_the_rows_in_view_do_and_main_s_rules_rule_after() {
-        let w = RowWindow::default();
-        w.settle(&(100..140), 1000, &(100..342));
-        let (view, view_one) = (100..140, 101..141);
-        assert_eq!(w.rows_settled(&view, view.clone(), 1000), 76..342);
-        // Asked again with the same rows in view, as the render after the
-        // reach is: the same window.
-        assert_eq!(w.rows_settled(&view, view.clone(), 1000), 76..342);
-        // The first scroll: the rows are those of a window at rest (the
-        // lead of the window before it settled was none), not the wide range
-        // kept through later scrolls.
-        let moved = w.rows_settled(&view_one, view_one.clone(), 1000);
-        assert!(moved.end < 342, "kept the wide range: {moved:?}");
-        assert!(!w.is_open());
-        assert!(w.rows(view_one.clone(), 1000).end < 342);
-    }
-
-    #[test]
-    fn the_first_move_from_a_settled_window_is_a_jump_and_gets_no_lead() {
-        let w = RowWindow::default();
-        w.settle(&(0..40), 1000, &(0..48));
-        // A page down at once: a viewport and a half ahead, half behind.
-        assert_eq!(w.rows_settled(&(41..81), 41..81, 1000), 21..141);
-        // The same move as a step of a scroll: three of them ahead more.
-        let w = RowWindow::default();
-        w.settle(&(0..40), 1000, &(0..48));
-        assert_eq!(w.rows(41..81, 1000), 21..181);
-    }
-
-    #[test]
-    fn a_settle_keeps_the_lead_a_fast_scroll_gave_the_window() {
-        let w = RowWindow::default();
-        assert_eq!(w.rows(0..40, 1000), 0..100);
-        assert_eq!(w.rows(50..90, 1000), 30..190);
-        assert_eq!(w.rows(100..140, 1000), 80..280);
-        w.settle(&(100..140), 1000, &(80..280));
-        // The viewport shrank: the window stays, as its lead (the scroll's
-        // speed) still covers its size; without it 204 rows are too many
-        // for 20 in view.
-        let shrunk = 100..120;
-        assert_eq!(w.rows_settled(&shrunk, shrunk.clone(), 1000), 76..280);
     }
 
     #[test]
