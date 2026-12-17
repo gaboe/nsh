@@ -477,9 +477,34 @@ impl Dv {
         self.rev.update(|r| *r += 1);
     }
 
-    /// Annotation `id` laid out `height` tall: the rows below it move.
+    /// Annotation `id` laid out `height` tall: the rows below it move, once
+    /// every annotation of the layout pass has said how tall it is (each
+    /// would place the rows again, all of them).
     pub(crate) fn annotation_laid_out(&self, id: &SharedString, height: Points) {
-        if !self.st.borrow_mut().update_annotation_height(id, height) {
+        let (moved, deferred) = {
+            let mut st = self.st.borrow_mut();
+            let pending = st.heights_pending;
+            let moved = st.update_annotation_height(id, height);
+            (moved, st.heights_pending && !pending)
+        };
+        if deferred {
+            // The first height of the pass that needs a full placement: one
+            // `place` after the render takes the heights of every annotation
+            // of the pass.
+            let dv = self.clone();
+            nsh_core::element::after_render(move || {
+                // The view can be taken down in the same update.
+                if dv.geo.try_get().is_none() {
+                    return;
+                }
+                let placed = dv.st.borrow_mut().place_reported();
+                if placed {
+                    dv.geo.update(|g| *g += 1);
+                }
+            });
+            return;
+        }
+        if !moved {
             return;
         }
         // Coalesce bursts of `on_layout` callbacks from one layout pass into

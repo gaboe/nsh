@@ -326,8 +326,17 @@ pub(crate) struct State {
     annotation_index: FxHashMap<SharedString, usize>,
     /// Indices of placed annotations grouped by row, in `annotations` order.
     row_annotations: FxHashMap<usize, Vec<usize>>,
-    /// The annotations' heights as they laid out, by id.
+    /// The annotations' heights as they laid out, by id. Only the ones
+    /// that showed have one; the others take [`State::annotation_estimate`].
     pub(crate) annotation_heights: HashMap<SharedString, Points>,
+    /// How many placed annotations took the estimate at the last `place`.
+    unmeasured: usize,
+    /// A height was reported that only a `place` takes in: it runs once
+    /// after the layout pass, for all the heights of the pass.
+    pub(crate) heights_pending: bool,
+    /// How many times `place` ran.
+    #[cfg(test)]
+    places: u32,
     /// A patch's files (none for two texts).
     pub(crate) files: Files,
     /// Lines that differ only in whitespace are unchanged (`ignoreWhitespace`).
@@ -366,6 +375,10 @@ impl State {
             annotation_index: FxHashMap::default(),
             row_annotations: FxHashMap::default(),
             annotation_heights: HashMap::new(),
+            unmeasured: 0,
+            heights_pending: false,
+            #[cfg(test)]
+            places: 0,
             files: Files::default(),
             ignore_whitespace: false,
             action_rows: false,
@@ -562,6 +575,13 @@ impl State {
     /// annotations stack on their side and the row takes the taller
     /// stack; unified, they stack in order.
     pub(crate) fn place(&mut self) {
+        self.heights_pending = false;
+        #[cfg(test)]
+        {
+            self.places += 1;
+        }
+        let estimate = self.annotation_estimate();
+        self.unmeasured = 0;
         let mut extra = vec![Points::ZERO; self.rows.len()];
         self.placed = vec![None; self.annotations.len()];
         self.annotation_index.clear();
@@ -604,11 +624,13 @@ impl State {
                 let below = stacks.entry((row, stack)).or_default();
                 self.placed[index] = Some((row, *below));
                 self.row_annotations.entry(row).or_default().push(index);
-                *below += self
-                    .annotation_heights
-                    .get(&annotation.id)
-                    .copied()
-                    .unwrap_or_default();
+                *below += match self.annotation_heights.get(&annotation.id) {
+                    Some(height) => *height,
+                    None => {
+                        self.unmeasured += 1;
+                        estimate
+                    }
+                };
                 extra[row] = extra[row].max(*below);
             }
         }
@@ -636,17 +658,19 @@ impl State {
 
     /// Updates one annotation's measured height and adjusts only its row in
     /// `geometry` (O(log N) instead of a full O(N + A) `place()`). Returns
-    /// whether the height changed.
+    /// whether the rows moved. A height that only a full placement takes in
+    /// (a duplicate id, or annotations that did not show take the estimate,
+    /// the mean of the heights, which it moved) leaves `heights_pending`
+    /// for one `place_reported` after the layout pass, and returns `false`.
     pub(crate) fn update_annotation_height(&mut self, id: &SharedString, height: Points) -> bool {
         let known = self.annotation_heights.get(id).copied();
         if known.is_some_and(|h| (h - height).abs() < px(0.5)) {
             return false;
         }
         self.annotation_heights.insert(id.clone(), height);
-        // Duplicate ids across rows fall back to full placement.
-        if self.annotation_index.len() != self.annotations.len() {
-            self.place();
-            return true;
+        if self.annotation_index.len() != self.annotations.len() || self.unmeasured > 0 {
+            self.heights_pending = true;
+            return false;
         }
         let Some(&index) = self.annotation_index.get(id) else {
             return true;
@@ -682,6 +706,31 @@ impl State {
         let &index = self.annotation_index.get(id)?;
         let (row, offset) = self.placed.get(index).copied().flatten()?;
         Some(self.geometry.top(row) + self.geometry.text_height(row) + offset)
+    }
+
+    /// The height an annotation that has not shown yet takes: the mean of
+    /// those that did, so the rows below it are about where they will be
+    /// once it shows (none showed: nothing).
+    fn annotation_estimate(&self) -> Points {
+        match self.annotation_heights.len() {
+            0 => Points::ZERO,
+            count => {
+                self.annotation_heights
+                    .values()
+                    .fold(Points::ZERO, |sum, height| sum + *height)
+                    / count as f32
+            }
+        }
+    }
+
+    /// Places the rows once for the heights reported since the last
+    /// `place`; `false` when none was (a `place` took them already).
+    pub(crate) fn place_reported(&mut self) -> bool {
+        let reported = self.heights_pending;
+        if reported {
+            self.place();
+        }
+        reported
     }
 
     /// The row showing line `line` of `side`, `None` while none does (it
@@ -2162,6 +2211,82 @@ mod tests {
         }
     }
 
+    /// A state of `rows` unchanged one-line rows (10 points each) with an
+    /// annotation under every `every`-th row.
+    fn annotated(rows: usize, every: usize) -> State {
+        let font = Font {
+            family: "mono".into(),
+            size: px(10.0),
+            line_height: px(10.0),
+        };
+        let mut st = State::new(font, px(6.0));
+        st.rows = (0..rows)
+            .map(|line| Row::Line {
+                old: Some(line),
+                new: Some(line),
+                kind: layout::Kind::Context,
+                hunk: None,
+            })
+            .collect();
+        st.row_lines = vec![1; rows];
+        st.annotations = (0..rows)
+            .step_by(every)
+            .map(|line| DiffAnnotation {
+                id: format!("a{line}").into(),
+                side: DiffSide::New,
+                line: line as u32,
+            })
+            .collect();
+        st.place();
+        st
+    }
+
+    #[test]
+    fn the_heights_of_a_layout_pass_place_the_rows_once() {
+        // Forty annotations in 3000 rows.
+        let mut st = annotated(3000, 75);
+        assert_eq!(st.annotations.len(), 40);
+        let before = st.places;
+        let ids: Vec<_> = st.annotations.iter().map(|a| a.id.clone()).collect();
+        // Annotations that did not show took the estimate: no height moves
+        // the rows at once, one `place` takes them all.
+        assert!(
+            !ids.iter()
+                .any(|id| st.update_annotation_height(id, px(30.0)))
+        );
+        assert!(st.heights_pending);
+        assert_eq!(st.places, before);
+        assert!(st.place_reported());
+        assert_eq!(st.places, before + 1);
+        assert_eq!(st.geometry.height(), px(30_000.0 + 40.0 * 30.0));
+        // Nothing left to place, and the same heights again change nothing.
+        assert!(!st.place_reported());
+        assert!(
+            !ids.iter()
+                .any(|id| st.update_annotation_height(id, px(30.0)))
+        );
+        // All have shown: a new height moves its row, with no `place`.
+        assert!(st.update_annotation_height(&ids[0], px(40.0)));
+        assert!(!st.heights_pending);
+        assert_eq!(st.places, before + 1);
+        assert_eq!(st.geometry.height(), px(30_000.0 + 39.0 * 30.0 + 40.0));
+    }
+
+    #[test]
+    fn an_annotation_that_did_not_show_is_as_tall_as_those_that_did() {
+        let mut st = annotated(3000, 75);
+        let ids: Vec<_> = st.annotations.iter().map(|a| a.id.clone()).collect();
+        // Nothing showed yet: nothing is below the rows.
+        assert_eq!(st.geometry.height(), px(30_000.0));
+        st.update_annotation_height(&ids[0], px(20.0));
+        st.update_annotation_height(&ids[1], px(40.0));
+        st.place();
+        // The 38 that did not show take the mean, 30, each.
+        assert_eq!(st.geometry.height(), px(30_000.0 + 60.0 + 38.0 * 30.0));
+        // The row of the first annotation is above all of them: it stays.
+        assert_eq!(st.geometry.top(75), px(750.0 + 20.0));
+    }
+
     #[test]
     fn numbers_follow_a_patch() {
         let side = Side::new("a\nb\nc\n".to_string(), vec![(0, 10), (2, 40)]);
@@ -2232,6 +2357,9 @@ mod tests {
             annotation_index: FxHashMap::default(),
             row_annotations: FxHashMap::default(),
             annotation_heights: HashMap::new(),
+            unmeasured: 0,
+            heights_pending: false,
+            places: 0,
             files: Files::default(),
             ignore_whitespace: false,
             action_rows: false,
@@ -2378,6 +2506,12 @@ mod tests {
                     ..Default::default()
                 },
             ];
+            // Every annotation has shown (one that did not takes the estimate,
+            // which only a full `place` follows).
+            for annotation in &st.annotations {
+                st.annotation_heights
+                    .insert(annotation.id.clone(), px(25.0));
+            }
             st.place();
             let updates = [
                 ("a1", px(40.0)),
@@ -2469,6 +2603,11 @@ mod tests {
         new_st.set_texts(&old, &new, false);
         layout_state(&mut new_st);
         new_st.annotations = annotations.clone();
+        // Every annotation has shown (one that did not takes the estimate,
+        // which only a full `place` follows).
+        for a in &annotations {
+            new_st.annotation_heights.insert(a.id.clone(), px(40.0));
+        }
         new_st.place();
         let t3 = Instant::now();
         for a in &annotations {
