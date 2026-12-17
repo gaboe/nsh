@@ -10,7 +10,7 @@ use nsh_core::prelude::*;
 
 use super::{
     DiffHunkBounds, DiffLine, DiffLineRange, DiffSide, DiffViewEvent, DiffVisibleRange,
-    controller::{Dv, PendingOffset, line_at, wrap_columns},
+    controller::{Dv, line_at, wrap_columns},
     geometry::Geometry,
     layout::Row,
 };
@@ -571,8 +571,6 @@ impl Dv {
     /// content goes), with an animation: to change `hunk`, which navigation
     /// goes on from. The offset it scrolls to.
     pub(crate) fn scroll_to_y(&self, y: Points, hunk: Option<usize>, animated: bool) -> Points {
-        // A navigation asked for later replaces an offset still waiting.
-        *self.pending_offset.borrow_mut() = None;
         let top = self.content_inset_untracked().top;
         let offset = (y + top).clamp(Points::ZERO, self.scroll_range_end());
         self.nav.set(hunk.map(|hunk| Nav {
@@ -725,28 +723,56 @@ impl Dv {
     }
 
     /// Scrolls `y` to the top of the view (as far as the content goes) at once.
-    /// A target past the rows there are now is kept as well: the first layout
-    /// that has rows reaching it applies it (see `offset_pending`).
+    /// A view that cannot place it yet (it has no size or no rows, or has not
+    /// laid its rows out since they last changed) keeps it for the first layout
+    /// of the rows (see `offset_pending`).
     pub(crate) fn set_scroll_offset(&self, y: Points) {
         // The last scroll asked for wins over a jump still waiting.
         self.drop_pending_jump();
-        let end = self.scroll_range_end();
-        let clamped = y.clamp(Points::ZERO, end);
-        *self.pending_offset.borrow_mut() = (y > end).then(|| PendingOffset {
-            y,
-            rev: self.rev.get_untracked(),
-        });
-        // The rows in view follow now; the scroll view reports `clamped` back.
-        self.content_scroll_y.set(clamped);
-        self.vscroll.scroll_to(point(px(0.0), clamped), false);
+        if self.rows_laid_out() {
+            self.pending_offset.set(None);
+            self.write_offset(y);
+        } else {
+            self.pending_offset.set(Some(y));
+        }
     }
 
-    /// Applies the offset that `set_scroll_offset` kept, once the view has
-    /// rows and a size: at once when the rows reach it. When the rows stopped
-    /// changing short of it, the clamp made at the call stands and it is
-    /// dropped. Runs after the layout, which wraps the rows to the text's width.
+    /// Scrolls to `y`, clamped to the rows, exactly: the rows in view follow
+    /// now, and the scroll view reports `y` back.
+    fn write_offset(&self, y: Points) {
+        let y = y.clamp(Points::ZERO, self.scroll_range_end());
+        self.content_scroll_y.set(y);
+        self.vscroll.scroll_to(point(px(0.0), y), false);
+    }
+
+    /// The view has a size and its rows, and they were laid out at the height
+    /// they have now.
+    fn rows_laid_out(&self) -> bool {
+        let rows = self.st.borrow().geometry.height();
+        self.laid_out() && rows > Points::ZERO && (self.laid_rows.get() - rows).abs() < px(0.5)
+    }
+
+    /// The scroll view reported `e`, before the view follows it: whether the
+    /// user scrolled away from an offset still waiting. A report the view
+    /// caused does not drop it: the offset where it was, or clamped down to
+    /// the end of shorter content or a taller view.
+    pub(crate) fn scroll_reported(&self, e: &ScrollEvent) {
+        if self.pending_offset.get().is_none() {
+            return;
+        }
+        let (before, y) = (self.content_scroll_y.get_untracked(), e.offset.y);
+        let end = (e.content_size.height - e.size.height).max(Points::ZERO);
+        let own = (y - before).abs() < px(0.5) || (y < before && (y - end).abs() < px(0.5));
+        if !own {
+            self.pending_offset.set(None);
+        }
+    }
+
+    /// Applies the offset `set_scroll_offset` kept, at the first layout of
+    /// the rows, clamped to their end, and drops it. Runs after the layout,
+    /// which wraps the rows to the text's width.
     pub(crate) fn offset_pending(&self) {
-        if self.pending_offset.borrow().is_none() || !self.laid_out() {
+        if self.pending_offset.get().is_none() {
             return;
         }
         let dv = self.clone();
@@ -755,23 +781,12 @@ impl Dv {
             if dv.viewport.try_get().is_none() {
                 return;
             }
-            let Some(pending) = *dv.pending_offset.borrow() else {
+            let Some(y) = dv.pending_offset.get() else {
                 return;
             };
-            // Without rows, wait for the layout that has them.
-            if dv.st.borrow().geometry.height() <= Points::ZERO {
-                return;
-            }
-            let rev = dv.rev.get_untracked();
-            let end = dv.scroll_range_end();
-            // Reached, or the rows stopped changing short of it: the target
-            // is spent. Otherwise it waits, at the end of the rows there are.
-            let spent = pending.y <= end || pending.rev == rev;
-            *dv.pending_offset.borrow_mut() = (!spent).then_some(PendingOffset { rev, ..pending });
-            let target = pending.y.min(end);
-            if (dv.content_scroll_y.get_untracked() - target).abs() >= px(0.5) {
-                dv.content_scroll_y.set(target);
-                dv.vscroll.scroll_to(point(px(0.0), target), false);
+            if dv.rows_laid_out() {
+                dv.pending_offset.set(None);
+                dv.write_offset(y);
             }
         });
     }
