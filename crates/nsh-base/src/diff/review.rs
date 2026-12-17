@@ -804,10 +804,11 @@ impl Dv {
     }
 
     /// The view has a size and its rows, and they were laid out at the height
-    /// they have now.
+    /// they have now (within a point: the layout reports a height on the pixel
+    /// grid, 3354 for rows of 3353.5).
     fn rows_laid_out(&self) -> bool {
         let rows = self.st.borrow().geometry.height();
-        self.laid_out() && rows > Points::ZERO && (self.laid_rows.get() - rows).abs() < px(0.5)
+        self.laid_out() && rows > Points::ZERO && (self.laid_rows.get() - rows).abs() < px(1.0)
     }
 
     /// The scroll view reported `e`, before the view follows it: whether the
