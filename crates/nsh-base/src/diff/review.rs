@@ -520,11 +520,7 @@ impl Dv {
     pub(crate) fn annotation_laid_out(&self, id: &SharedString, height: Points) {
         // Where the view stands before the heights move the rows: the first
         // report of a burst holds it for the bump below.
-        let pin = if self.geo_pending.get() {
-            None
-        } else {
-            self.top_row()
-        };
+        let _pin = 0;
         let (moved, deferred) = {
             let mut st = self.st.borrow_mut();
             let pending = st.heights_pending;
@@ -561,7 +557,6 @@ impl Dv {
             self.spawn(async move {
                 if dv.geo_pending.replace(false) {
                     dv.geo.update(|g| *g += 1);
-                    dv.rows_moved(pin);
                 }
             });
         }
