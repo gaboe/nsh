@@ -2151,8 +2151,8 @@ fn Offset(props: OffsetProps) -> impl IntoElement {
 enum Step {
     Press(&'static str),
     Frames(usize),
-    /// The user drags the view by this much (negative: back).
-    Drag(f32),
+    /// The user turns the wheel by this much (negative: back).
+    Wheel(f32),
 }
 
 /// A `set_scroll_offset` scenario: the harness' props, the steps, and the offset the
@@ -2181,12 +2181,7 @@ fn run_offset_scenario(scenario: &Scenario) -> Result<(), String> {
     for (done, step) in scenario.steps.iter().enumerate() {
         match *step {
             Step::Press(id) => app.press(&format!("id:{id}")).unwrap(),
-            Step::Drag(by) => {
-                if let Err(e) = app.scroll("id:diff", px(by)) {
-                    let texts = app.screen().texts();
-                    return Err(format!("{}: {e}; {texts:?}", scenario.name));
-                }
-            }
+            Step::Wheel(by) => app.wheel("id:diff", point(px(0.0), px(by))).unwrap(),
             Step::Frames(count) => {
                 for _ in 0..count {
                     app.wait(std::time::Duration::from_millis(16)).unwrap();
@@ -2309,6 +2304,18 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
             expected: 800.0,
         },
         Scenario {
+            name: "call past the rows, rows grow a frame after",
+            props: empty(Some(100_000.0)),
+            steps: &[
+                Frames(3),
+                Press("rows"),
+                Frames(1),
+                Press("grow"),
+                Frames(30),
+            ],
+            expected: 800.0,
+        },
+        Scenario {
             name: "a newer call replaces the waiting one",
             props: empty(Some(100_000.0)),
             steps: &[
@@ -2322,16 +2329,16 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
         },
         Scenario {
             name: "call on rows laid out keeps nothing: user scroll stays when rows grow",
+            // At the end already: the call past it writes the same offset again.
             props: OffsetProps {
                 rows: true,
                 height: 400.0,
-                call: Some(40.0),
+                call: Some(800.0),
             },
             steps: &[
                 Frames(10),
                 Press("cbig"),
-                Frames(5),
-                Drag(-300.0),
+                Wheel(-300.0),
                 Frames(5),
                 Press("grow"),
                 Frames(30),
