@@ -292,7 +292,7 @@ size; the last one called wins, and `setScrollOffset` drops a waiting one.
 | `toggleFile(path)` | Collapses the file at `path`, or expands it when collapsed. |
 | `hunkBounds()` | `Promise<DiffHunkBounds[]>`: where each change is in the rows, in order ([An overview ruler](#an-overview-ruler)). |
 | `scrollOffset()` | `Promise<Point>`: how far the rows are scrolled (`x` is 0). |
-| `setScrollOffset(offset)` | Scrolls the rows to `offset.y` at once, as far as they go, as a thumb follows the pointer that drags it. |
+| `setScrollOffset(offset)` | Scrolls the rows to `offset.y` at once, as far as they go, as a thumb follows the pointer that drags it. Set before the rows exist, or past them, the offset waits and applies once the rows reach it; a later `setScrollOffset` or `goToHunk` replaces it. |
 
 `nextHunk()` and `previousHunk()` go on from the change they went to while the view stays there, and otherwise from
 the top of the view, so a change near the end that cannot scroll to the top still counts. Next and previous change

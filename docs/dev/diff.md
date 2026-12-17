@@ -161,7 +161,7 @@ changes have no rows) as `Bounds` across the viewport. `onHunkBoundsChange` repo
 recompute it) and emits when the list differs from the one reported last: a change can move while the rows keep
 their height (one changed line becoming another), which `onScroll`'s values cannot show. `setScrollOffset` sets
 `scroll_y` and scrolls the view without an animation, clamped to the rows, for a thumb that follows the pointer
-(`goToHunk` and `scrollToFile`, discrete jumps, animate).
+(`goToHunk` and `scrollToFile`, discrete jumps, animate). A target past the rows is kept in `pending_offset` while the rows still change: the first layout that reaches it applies it, and when the rows stop short of it the clamp stands (`offset_pending`, from `report_scroll`).
 
 `onStatsChange` reports `{ stats }`, a `DiffStats` (`{ added, deleted, hunks }`), once when the view is made and again whenever the
 texts are diffed to counts other than those reported last (new props, a hunk kept or reverted), so an app's "+8 −8 ·
