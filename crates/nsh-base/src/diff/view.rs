@@ -79,7 +79,7 @@ impl Column {
 /// The diff view.
 pub(crate) fn render(dv: Dv) -> impl IntoElement {
     let props = dv.props;
-    let (scroll_dv, layout_dv, rows_dv) = (dv.clone(), dv.clone(), dv.clone());
+    let (scroll_dv, layout_dv) = (dv.clone(), dv.clone());
     let (start_dv, end_dv) = (dv.clone(), dv.clone());
     let height = {
         let dv = dv.clone();
@@ -129,10 +129,6 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
                 .ml(move || super::controller::clamp_inset(props.content_inset.get()).left)
                 .mr(move || super::controller::clamp_inset(props.content_inset.get()).right)
                 .h(move || Length::from(height()))
-                .on_layout(move |b: &Bounds<Points>| {
-                    rows_dv.laid_rows.set(b.size.height);
-                    rows_dv.offset_pending();
-                })
                 .child(
                     when(
                         move || props.layout.get() == DiffLayout::Split,
