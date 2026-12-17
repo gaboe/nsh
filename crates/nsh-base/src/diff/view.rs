@@ -79,7 +79,7 @@ impl Column {
 /// The diff view.
 pub(crate) fn render(dv: Dv) -> impl IntoElement {
     let props = dv.props;
-    let (scroll_dv, layout_dv) = (dv.clone(), dv.clone());
+    let (scroll_dv, layout_dv, rows_dv) = (dv.clone(), dv.clone(), dv.clone());
     let (start_dv, end_dv) = (dv.clone(), dv.clone());
     let height = {
         let dv = dv.clone();
@@ -102,6 +102,7 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
         .on_scroll_drag_start(move |_: &Point<Points>| start_dv.gesture_started())
         .on_scroll_end(move |_: &Point<Points>| end_dv.gesture_ended())
         .on_scroll(move |e: &ScrollEvent| {
+            scroll_dv.scroll_reported(e);
             let y = e.offset.y;
             scroll_dv.content_scroll_y.set(y);
             scroll_dv.viewport.set(e.size);
@@ -109,10 +110,12 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
             scroll_dv.schedule_highlight();
             scroll_dv.scrolled_to(y);
             scroll_dv.jump_pending();
+            scroll_dv.offset_pending();
         })
         .on_layout(move |b: &Bounds<Points>| {
             layout_dv.viewport.set(b.size);
             layout_dv.jump_pending();
+            layout_dv.offset_pending();
         })
         .child(
             view()
@@ -126,6 +129,10 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
                 .ml(move || super::controller::clamp_inset(props.content_inset.get()).left)
                 .mr(move || super::controller::clamp_inset(props.content_inset.get()).right)
                 .h(move || Length::from(height()))
+                .on_layout(move |b: &Bounds<Points>| {
+                    rows_dv.laid_rows.set(b.size.height);
+                    rows_dv.offset_pending();
+                })
                 .child(
                     when(
                         move || props.layout.get() == DiffLayout::Split,

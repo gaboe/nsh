@@ -122,7 +122,9 @@ fn hunks_text(hunks: &[DiffHunk]) -> String {
 
 /// An annotation drawn as `Note <name>` for the id `<name>`; `<name>@<height>`
 /// is that many points tall, and `composer@…` holds an input.
-fn note(a: &DiffAnnotation) -> impl IntoElement + use<> {
+/// `grow<name>@<height>` is `grown` taller than that, which the app's
+/// `grow` button raises: an annotation that measured and changes height.
+fn note(a: &DiffAnnotation, grown: Signal<Points>) -> impl IntoElement + use<> {
     let id = a.id.to_string();
     let (name, height) = match id.split_once('@') {
         Some((name, height)) => (name.to_string(), height.parse::<f32>().ok()),
@@ -130,7 +132,11 @@ fn note(a: &DiffAnnotation) -> impl IntoElement + use<> {
     };
     let mut el = view().child(text(format!("Note {name}")));
     if let Some(height) = height {
-        el = el.h(px(height));
+        el = if name.starts_with("grow") {
+            el.h(move || Length::from(px(height) + grown.get()))
+        } else {
+            el.h(px(height))
+        };
     }
     if name == "composer" {
         el = el.child(input().test_id("composer"));
@@ -162,6 +168,7 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
     let offset = signal(String::from("-"));
     let height = signal(px(400.0));
     let padding = signal(px(0.0));
+    let grown = signal(px(0.0));
     let dv = component_ref::<DiffView>();
     let api = move |f: &dyn Fn(&DiffViewApi)| {
         if let Some(api) = dv.api::<DiffViewApi>() {
@@ -194,7 +201,7 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
             pressed.set(format!("{:?} {}", l.side, l.line))
         })
         .annotations(props.annotations.clone())
-        .render_annotation(note)
+        .render_annotation(move |a: &DiffAnnotation| note(a, grown))
         .on_file_toggle(move |f: &DiffFile| toggled.set(format!("{} {}", f.index, f.collapsed)))
         .on_scroll(move |e: &DiffViewEvent| {
             if let DiffViewEvent::Scroll(offset, content, size) = e {
@@ -286,6 +293,11 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
                     }),
                 ))
                 .child(button("pad", Box::new(move |_| padding.set(px(90.0)))))
+                .child(button("grow", Box::new(move |_| grown.set(px(100.0)))))
+                .child(button(
+                    "scroll-500",
+                    Box::new(|a| a.set_scroll_offset(point(px(0.0), px(500.0)))),
+                ))
                 .child(button("pad-neg", Box::new(move |_| padding.set(px(-40.0)))))
                 .child(button("revert-0", Box::new(|a| a.revert_hunk(0))))
                 .child(button("revert-1", Box::new(|a| a.revert_hunk(1))))
@@ -2405,5 +2417,580 @@ fn the_ground_of_selected_lines_is_under_their_text() {
             .iter()
             .any(|n| n.parent == other.parent && n.id != other.id && n.text.is_none()),
         "a line that is not selected has no ground"
+    );
+}
+
+/// What a `set_scroll_offset` scenario does in the harness below: how the view
+/// starts and what the app does next.
+#[derive(Clone, PartialEq, Props)]
+struct OffsetProps {
+    /// The rows at mount: 60 lines, all changed (1200 tall).
+    rows: bool,
+    /// The height of the view's box at mount.
+    height: f32,
+    /// The offset the app asks for as the view mounts, before its first layout.
+    call: Option<f32>,
+    /// What the view shows at mount.
+    mount: Mount,
+}
+
+/// What the harness view shows at mount.
+#[derive(Clone, Copy, Default, PartialEq, PropEnum)]
+enum Mount {
+    /// The texts `rows` and `height` say: none, or many lines changed.
+    #[default]
+    Texts,
+    /// One changed line, as texts: rows already laid out, a few points tall.
+    OneLine,
+    /// One changed line, as a patch.
+    OneLinePatch,
+}
+
+/// A patch of `count` lines, each changed (`count` rows).
+fn patch_of(count: usize) -> String {
+    let mut patch = format!("--- a/f.txt\n+++ b/f.txt\n@@ -1,{count} +1,{count} @@\n");
+    for i in 1..=count {
+        patch.push_str(&format!("-line {i}\n+line {i} new\n"));
+    }
+    patch
+}
+
+/// Rows with `changes` changes of one line each, ten lines apart.
+fn spread(count: usize, changed: usize) -> (String, String) {
+    let line = |i: usize, new: bool| match new && i.is_multiple_of(10) && i / 10 <= changed {
+        true => format!("line {i} new"),
+        false => format!("line {i}"),
+    };
+    let text = |new: bool| {
+        (1..=count)
+            .map(|i| line(i, new))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    (text(false), text(true))
+}
+
+#[component]
+fn Offset(props: OffsetProps) -> impl IntoElement {
+    let lines = |count: usize, suffix: &str| {
+        (1..=count)
+            .map(|i| format!("line {i}{suffix}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (first_old, first_new) = match (props.mount, props.rows, props.height == 0.0) {
+        (Mount::OneLine, ..) => (lines(1, ""), lines(1, " new")),
+        (Mount::OneLinePatch, ..) => (String::new(), String::new()),
+        // The closed view holds the rows with many changes.
+        (_, true, true) => spread(120, 12),
+        (_, true, false) => (lines(60, ""), lines(60, " new")),
+        _ => (String::new(), String::new()),
+    };
+    let old = signal(first_old);
+    let new = signal(first_new);
+    let patched = props.mount == Mount::OneLinePatch;
+    let patch = signal(patch_of(1));
+    let height = signal(props.height);
+    let scrolled = signal(String::from("-"));
+    let log = signal(String::new());
+    let offset = signal(String::from("-"));
+    let dv = component_ref::<DiffView>();
+    let api = move |f: &dyn Fn(&DiffViewApi)| {
+        if let Some(api) = dv.api::<DiffViewApi>() {
+            f(&api);
+        }
+    };
+    if let Some(target) = props.call {
+        nsh_core::element::after_render(move || {
+            api(&|a| a.set_scroll_offset(point(px(0.0), px(target))))
+        });
+    }
+    fn button(id: &'static str, press: impl Fn() + 'static) -> View {
+        view().test_id(id).w(px(20.0)).h(px(20.0)).on_press(press)
+    }
+    let diff = diff_view()
+        .test_id("diff")
+        .layout(DiffLayout::Split)
+        .component_ref(&dv)
+        .on_scroll(move |e: &DiffViewEvent| {
+            if let DiffViewEvent::Scroll(offset, content, size) = e {
+                scrolled.set(format!(
+                    "{} {} {} {} {}",
+                    offset.x.0, offset.y.0, content.width.0, content.height.0, size.height.0
+                ));
+                // Every report, in order: the last of a frame hides the ones before.
+                log.update(|l| l.push_str(&format!("{}/{};", offset.y.0, content.height.0)));
+            }
+        })
+        .size_full();
+    let diff = if patched {
+        diff.patch(move || SharedString::from(patch.get()))
+    } else {
+        diff.old_value(move || SharedString::from(old.get()))
+            .new_value(move || SharedString::from(new.get()))
+    };
+    view()
+        .child(
+            view()
+                .w(px(800.0))
+                .h(move || Length::from(px(height.get())))
+                .child(diff),
+        )
+        .child(text("Mounted"))
+        .child(text(move || format!("Scrolled {}", scrolled.get())))
+        .child(text(move || format!("Log {}", log.get())))
+        .child(text(move || format!("Offset {}", offset.get())))
+        .child(button("read", move || {
+            api(&|a| offset.set(format!("{}", a.scroll_offset().y.0)))
+        }))
+        .child(button("rows", move || {
+            batch(|| {
+                old.set(lines(60, ""));
+                new.set(lines(60, " new"));
+            })
+        }))
+        .child(button("grow", move || {
+            batch(|| {
+                old.set(lines(120, ""));
+                new.set(lines(120, " new"));
+            })
+        }))
+        // The rows and a view of 400 in one batch.
+        .child(button("both", move || {
+            batch(|| {
+                old.set(lines(60, ""));
+                new.set(lines(60, " new"));
+                height.set(400.0);
+            })
+        }))
+        // The rows and the call in one batch.
+        .child(button("rows_call", move || {
+            batch(|| {
+                old.set(lines(60, ""));
+                new.set(lines(60, " new"));
+                api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))))
+            })
+        }))
+        // A new patch and the call in one batch.
+        .child(button("patch_call", move || {
+            batch(|| {
+                patch.set(patch_of(60));
+                api(&|a| a.set_scroll_offset(point(px(0.0), px(600.0))))
+            })
+        }))
+        .child(button("shrink", move || height.set(300.0)))
+        .child(button("open", move || height.set(400.0)))
+        .child(button("c40", move || {
+            api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))))
+        }))
+        .child(button("cbig", move || {
+            api(&|a| a.set_scroll_offset(point(px(0.0), px(100_000.0))))
+        }))
+        .child(button("hunk", move || api(&|a| a.go_to_hunk(8))))
+        // Fewer changes: hunk 8 is gone.
+        .child(button("fewer", move || {
+            let (o, n) = spread(120, 6);
+            batch(|| {
+                old.set(o);
+                new.set(n);
+            })
+        }))
+}
+
+/// One step of a `set_scroll_offset` scenario.
+#[derive(Clone, Copy)]
+enum Step {
+    Press(&'static str),
+    Frames(usize),
+    /// The user turns the wheel by this much (negative: back).
+    Wheel(f32),
+}
+
+/// A `set_scroll_offset` scenario: the harness' props, the steps, and the offset the
+/// view must read after them, with every frame after the last step showing it.
+struct Scenario {
+    name: &'static str,
+    props: OffsetProps,
+    steps: &'static [Step],
+    expected: f32,
+}
+
+/// Runs `scenario`: every frame's last report (`offset y`, `rows' height`)
+/// with the number of steps done before it, every report in order, and the
+/// offset read at the end.
+fn run_offset_scenario(scenario: &Scenario) -> Result<(), String> {
+    let props = scenario.props.clone();
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(px(900.0), px(1300.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root_with::<Offset>(move || {
+            props.clone()
+        }))
+    })
+    .expect("starts");
+    see(&mut app, "Mounted");
+    let mut frames: Vec<(usize, Option<(f32, f32)>)> = Vec::new();
+    for (done, step) in scenario.steps.iter().enumerate() {
+        match *step {
+            Step::Press(id) => app.press(&format!("id:{id}")).unwrap(),
+            Step::Wheel(by) => app.wheel("id:diff", point(px(0.0), px(by))).unwrap(),
+            Step::Frames(count) => {
+                for _ in 0..count {
+                    app.wait(std::time::Duration::from_millis(16)).unwrap();
+                    let last = scrolled(app.screen()).and_then(|s| {
+                        let p: Vec<f32> = s.split(' ').filter_map(|x| x.parse().ok()).collect();
+                        Some((*p.get(1)?, *p.get(3)?))
+                    });
+                    frames.push((done, last));
+                }
+            }
+        }
+    }
+    app.press("id:read").unwrap();
+    let read: f32 = app
+        .screen()
+        .texts()
+        .iter()
+        .find_map(|t| t.trim().strip_prefix("Offset ")?.parse().ok())
+        .expect("the offset reads");
+    let log: Vec<(f32, f32)> = app
+        .screen()
+        .texts()
+        .iter()
+        .find_map(|t| t.trim().strip_prefix("Log "))
+        .unwrap_or("")
+        .split(';')
+        .filter_map(|e| {
+            let (y, h) = e.split_once('/')?;
+            Some((y.parse().ok()?, h.parse().ok()?))
+        })
+        .collect();
+    let name = scenario.name;
+    let full = log.iter().map(|(_, h)| *h).fold(0.0_f32, f32::max);
+    let mut failures = Vec::new();
+    if (read - scenario.expected).abs() >= 0.001 {
+        failures.push(format!(
+            "{name}: the offset reads {read}, not {}",
+            scenario.expected
+        ));
+    }
+    // Once a report shows the offset with all the rows, no report moves it.
+    if let Some(at) = log
+        .iter()
+        .position(|(y, h)| *h == full && (y - scenario.expected).abs() < 0.001)
+        && let Some(moved) = log[at..]
+            .iter()
+            .find(|(y, _)| (y - scenario.expected).abs() >= 0.001)
+    {
+        failures.push(format!(
+            "{name}: a report moves it to {} after it showed it: {log:?}",
+            moved.0
+        ));
+    }
+    // After the last step, no frame with all the rows shows another offset.
+    let last = scenario.steps.len() - 1;
+    for (i, frame) in frames
+        .iter()
+        .enumerate()
+        .filter(|(_, (done, _))| *done == last)
+    {
+        if let (_, Some((y, h))) = frame
+            && *h == full
+            && (y - scenario.expected).abs() >= 0.001
+        {
+            failures.push(format!(
+                "{name}: frame {i} with all the rows shows {y}: {log:?}"
+            ));
+            break;
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// A `set_scroll_offset` the view cannot place yet (no layout, no rows, a closed view)
+/// waits for the first layout of the rows and lands there, whatever the view
+/// does meanwhile (resize, new rows with a resize, a re-wrap); a target past
+/// the rows is clamped to their end once and gone; a newer call, a navigation
+/// and the user's own scroll replace it; a call on rows that are laid out
+/// scrolls at once, and a target past their end is also kept for rows that
+/// come after it (the batch of a new patch, rows loaded later) until the user
+/// scrolls.
+#[test]
+fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows() {
+    use Step::*;
+    let empty = |call| OffsetProps {
+        rows: false,
+        height: 400.0,
+        call,
+        mount: Mount::Texts,
+    };
+    let one_line = |call| OffsetProps {
+        rows: false,
+        height: 400.0,
+        call,
+        mount: Mount::OneLine,
+    };
+    let scenarios = [
+        // Rows at mount: placed as soon as laid out, as before.
+        Scenario {
+            name: "call at mount, rows at mount",
+            props: OffsetProps {
+                rows: true,
+                height: 400.0,
+                call: Some(40.0),
+                mount: Mount::Texts,
+            },
+            steps: &[Frames(30)],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "call at mount, rows later",
+            props: empty(Some(40.0)),
+            steps: &[Frames(3), Press("rows"), Frames(30)],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "call past the rows, clamped once, rows grow after",
+            props: empty(Some(100_000.0)),
+            steps: &[
+                Frames(3),
+                Press("rows"),
+                Frames(10),
+                Press("grow"),
+                Frames(30),
+            ],
+            expected: 800.0,
+        },
+        Scenario {
+            name: "call past the rows, rows grow a frame after",
+            props: empty(Some(100_000.0)),
+            steps: &[
+                Frames(3),
+                Press("rows"),
+                Frames(1),
+                Press("grow"),
+                Frames(30),
+            ],
+            expected: 800.0,
+        },
+        Scenario {
+            name: "a newer call replaces the waiting one",
+            props: empty(Some(100_000.0)),
+            steps: &[
+                Frames(3),
+                Press("c40"),
+                Frames(3),
+                Press("rows"),
+                Frames(30),
+            ],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "call past the end of laid-out rows: a user scroll drops it, it stays when rows grow",
+            // At the end already: the call past it writes the same offset again.
+            props: OffsetProps {
+                rows: true,
+                height: 400.0,
+                call: Some(800.0),
+                mount: Mount::Texts,
+            },
+            steps: &[
+                Frames(10),
+                Press("cbig"),
+                Wheel(-300.0),
+                Frames(5),
+                Press("grow"),
+                Frames(30),
+            ],
+            expected: 500.0,
+        },
+        Scenario {
+            name: "view resized between the call and the rows",
+            props: empty(Some(600.0)),
+            steps: &[
+                Frames(3),
+                Press("shrink"),
+                Frames(3),
+                Press("rows"),
+                Frames(30),
+            ],
+            expected: 600.0,
+        },
+        Scenario {
+            name: "rows and resize in one batch",
+            props: OffsetProps {
+                rows: false,
+                height: 700.0,
+                call: Some(600.0),
+                mount: Mount::Texts,
+            },
+            steps: &[Frames(3), Press("both"), Frames(30)],
+            expected: 600.0,
+        },
+        // Rows laid out a few points tall, then the call in the batch of new rows.
+        Scenario {
+            name: "call in the batch of new rows, old rows laid out",
+            props: one_line(None),
+            steps: &[Frames(10), Press("rows_call"), Frames(30)],
+            expected: 40.0,
+        },
+        // The call on rows a few points tall; the new rows come a few frames later.
+        Scenario {
+            name: "call on a mounted view whose new rows arrive later",
+            props: one_line(None),
+            steps: &[
+                Frames(10),
+                Press("c40"),
+                Frames(3),
+                Press("rows"),
+                Frames(30),
+            ],
+            expected: 40.0,
+        },
+        // 600 is past the old content and inside the new.
+        Scenario {
+            name: "call in the batch of a new patch, old patch laid out",
+            props: OffsetProps {
+                mount: Mount::OneLinePatch,
+                ..one_line(None)
+            },
+            steps: &[Frames(10), Press("patch_call"), Frames(30)],
+            expected: 600.0,
+        },
+        Scenario {
+            name: "closed view, opened later",
+            props: OffsetProps {
+                rows: true,
+                height: 0.0,
+                call: Some(40.0),
+                mount: Mount::Texts,
+            },
+            steps: &[Frames(3), Press("open"), Frames(30)],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "navigation after the call, its hunk gone before the layout",
+            props: OffsetProps {
+                rows: true,
+                height: 0.0,
+                call: Some(100_000.0),
+                mount: Mount::Texts,
+            },
+            steps: &[
+                Frames(3),
+                Press("hunk"),
+                Frames(3),
+                Press("fewer"),
+                Frames(3),
+                Press("open"),
+                Frames(30),
+            ],
+            expected: 0.0,
+        },
+        Scenario {
+            name: "a fraction of a point",
+            props: empty(Some(0.375)),
+            steps: &[Frames(3), Press("rows"), Frames(30)],
+            expected: 0.375,
+        },
+    ];
+    let failures: Vec<String> = scenarios
+        .iter()
+        .filter_map(|s| run_offset_scenario(s).err())
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The first row of the plain lines that shows whole, and where it is.
+fn first_whole_row(app: &Headless) -> (String, f32) {
+    app.screen()
+        .layout_nodes()
+        .into_iter()
+        .filter_map(|n| {
+            let text = n.text.as_ref()?.text.text.trim().to_string();
+            let y = n.bounds.origin.y.0;
+            (text.starts_with('c') && text[1..].parse::<u32>().is_ok() && y >= 0.0)
+                .then_some((text, y))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("a row shows")
+}
+
+#[test]
+fn a_measured_annotation_above_the_view_that_grows_keeps_the_row_at_the_top() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[],
+        vec![annotation("grow@40", DiffSide::New, 15)],
+    ));
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    app.press("id:scroll-500").unwrap();
+    settle(&mut app);
+    // The annotation measured and stays made, above the rows in view.
+    assert_eq!(count(&app, "Note grow"), 1);
+    let (row, y) = first_whole_row(&app);
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let now = y_of(&app, &row).expect("the row stays in view");
+    assert!(
+        (now - y).abs() < 1.5,
+        "{row} was at {y}, is at {now} after the annotation above it grew"
+    );
+}
+
+#[test]
+fn a_measured_annotation_above_a_jump_target_that_grows_keeps_the_target_at_the_top() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[100],
+        vec![annotation("grow@40", DiffSide::New, 92)],
+    ));
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(0)");
+    settle(&mut app);
+    assert_eq!(count(&app, "Note grow"), 1);
+    let before = y_of(&app, "c99").or_else(|| y_of(&app, "d100")).unwrap();
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let after = y_of(&app, "c99").or_else(|| y_of(&app, "d100")).unwrap();
+    assert!(
+        (after - before).abs() < 1.5,
+        "the change was at {before}, is at {after} after the annotation above it grew"
+    );
+    assert!(after.abs() < 25.0, "the change is at the top, at {after}");
+}
+
+#[test]
+fn a_measured_annotation_at_the_end_that_grows_keeps_the_view_at_the_end() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[],
+        vec![annotation("grow@40", DiffSide::New, 2990)],
+    ));
+    see(&mut app, "c5");
+    app.press("id:scroll-far").unwrap();
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    let (offset, content, viewport) = scrolled_numbers(&app);
+    assert!(
+        (offset + viewport - content).abs() < 1.0,
+        "{offset} of {content}"
+    );
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let (offset, content, viewport) = scrolled_numbers(&app);
+    assert!(
+        (offset + viewport - content).abs() < 1.0,
+        "scrolled {offset} of {content} after the annotation grew"
+    );
+    assert!(
+        y_of(&app, "c2999").is_some_and(|y| y < viewport),
+        "the last line shows"
     );
 }

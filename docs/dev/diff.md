@@ -169,7 +169,15 @@ changes have no rows) as `Bounds` across the viewport. `onHunkBoundsChange` repo
 recompute it) and emits when the list differs from the one reported last: a change can move while the rows keep
 their height (one changed line becoming another), which `onScroll`'s values cannot show. `setScrollOffset` sets
 `scroll_y` and scrolls the view without an animation, clamped to the rows, for a thumb that follows the pointer
-(`goToHunk` and `scrollToFile`, discrete jumps, animate).
+(`goToHunk` and `scrollToFile`, discrete jumps, animate). A view that cannot place the target yet (no size, no rows, or its rows not laid out at the height they have
+now: `laid_rows`, from the rows' `on_layout`) keeps it in `pending_offset` and writes nothing. `offset_pending` (from
+`report_scroll` and the layout handlers) applies it at the first layout of the rows, clamped to their end, and clears it.
+Only that, a newer call, a navigation (`wait_for_layout`) or a scroll by the user (`scroll_reported`: a report that
+moves the offset and is no clamp to the end) clears it; a resize, a re-wrap or the same offset reported again does not.
+A view with laid-out rows writes at once (`write_offset`); a target past their end is kept too, with the height of
+the rows it was written on (`placed_on`), and `offset_pending` applies it once rows of another height are laid out: a patch
+set in the same batch as the call (the call runs before the rows are rebuilt) or rows loaded later. A target inside the
+rows keeps nothing.
 
 `onStatsChange` reports `{ stats }`, a `DiffStats` (`{ added, deleted, hunks }`), once when the view is made and again whenever the
 texts are diffed to counts other than those reported last (new props, a hunk kept or reverted), so an app's "+8 −8 ·

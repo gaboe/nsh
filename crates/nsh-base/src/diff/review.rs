@@ -518,6 +518,13 @@ impl Dv {
     /// would place the rows again, all of them). The view stays where it
     /// was: on the target it scrolled to, else on the row at its top.
     pub(crate) fn annotation_laid_out(&self, id: &SharedString, height: Points) {
+        // Where the view stands before the heights move the rows: the first
+        // report of a burst holds it for the bump below.
+        let pin = if self.geo_pending.get() {
+            None
+        } else {
+            self.top_row()
+        };
         let (moved, deferred) = {
             let mut st = self.st.borrow_mut();
             let pending = st.heights_pending;
@@ -554,6 +561,7 @@ impl Dv {
             self.spawn(async move {
                 if dv.geo_pending.replace(false) {
                     dv.geo.update(|g| *g += 1);
+                    dv.rows_moved(pin);
                 }
             });
         }
@@ -710,6 +718,7 @@ impl Dv {
             if viewport == Size::default() {
                 return;
             }
+            dv.offset_pending();
             let now = (offset, content, viewport);
             if reported.replace(Some(now)) != Some(now) {
                 dv.emit(DiffViewEvent::Scroll(offset, content, viewport));
@@ -747,9 +756,32 @@ impl Dv {
     }
 
     /// Scrolls `y` to the top of the view (as far as the content goes) at once.
+    /// A view that cannot place it yet (it has no size or no rows, or has not
+    /// laid its rows out since they last changed) keeps it for the first layout
+    /// of the rows (see `offset_pending`). A target past the end of laid-out
+    /// rows is written clamped and kept too, for rows that come after it (a
+    /// patch set in the same batch, rows loaded later).
     pub(crate) fn set_scroll_offset(&self, y: Points) {
         // The last scroll asked for wins over a jump still waiting.
         self.drop_pending_jump();
+        if self.rows_laid_out() {
+            self.write_offset(y);
+            let past_end = y > self.scroll_range_end();
+            self.pending_offset.set(past_end.then_some(y));
+            self.placed_on.set(Some(self.st.borrow().geometry.height()));
+        } else {
+            // The scroll ends the user's drag or glide, and a navigation the
+            // view was on no longer holds it.
+            self.gesture.set(false);
+            self.nav.set(None);
+            self.pending_offset.set(Some(y));
+            self.placed_on.set(None);
+        }
+    }
+
+    /// Scrolls to `y`, clamped to the rows, exactly: the rows in view follow
+    /// now, and the scroll view reports `y` back.
+    fn write_offset(&self, y: Points) {
         // The scroll ends the user's drag or glide.
         self.gesture.set(false);
         let end = self.scroll_range_end();
@@ -769,6 +801,57 @@ impl Dv {
         // The rows in view follow now; the scroll view reports `y` back.
         self.content_scroll_y.set(y);
         self.vscroll.scroll_to(point(px(0.0), y), false);
+    }
+
+    /// The view has a size and its rows, and they were laid out at the height
+    /// they have now.
+    fn rows_laid_out(&self) -> bool {
+        let rows = self.st.borrow().geometry.height();
+        self.laid_out() && rows > Points::ZERO && (self.laid_rows.get() - rows).abs() < px(0.5)
+    }
+
+    /// The scroll view reported `e`, before the view follows it: whether the
+    /// user scrolled away from an offset still waiting. A report the view
+    /// caused does not drop it: the offset where it was, or clamped down to
+    /// the end of shorter content or a taller view.
+    pub(crate) fn scroll_reported(&self, e: &ScrollEvent) {
+        if self.pending_offset.get().is_none() {
+            return;
+        }
+        let (before, y) = (self.content_scroll_y.get_untracked(), e.offset.y);
+        let end = (e.content_size.height - e.size.height).max(Points::ZERO);
+        let own = (y - before).abs() < px(0.5) || (y < before && (y - end).abs() < px(0.5));
+        if !own {
+            self.pending_offset.set(None);
+        }
+    }
+
+    /// Applies the offset `set_scroll_offset` kept, at the first layout of
+    /// the rows, clamped to their end, and drops it. Runs after the layout,
+    /// which wraps the rows to the text's width.
+    pub(crate) fn offset_pending(&self) {
+        if self.pending_offset.get().is_none() {
+            return;
+        }
+        let dv = self.clone();
+        nsh_core::element::after_render(move || {
+            // The view can be taken down in the same update.
+            if dv.viewport.try_get().is_none() {
+                return;
+            }
+            let Some(y) = dv.pending_offset.get() else {
+                return;
+            };
+            let rows = dv.st.borrow().geometry.height();
+            let placed = dv
+                .placed_on
+                .get()
+                .is_some_and(|h| (h - rows).abs() < px(0.5));
+            if dv.rows_laid_out() && !placed {
+                dv.pending_offset.set(None);
+                dv.write_offset(y);
+            }
+        });
     }
 
     /// How far the content is scrolled.
