@@ -173,7 +173,12 @@ changes have no rows) as `Bounds` across the viewport. `onHunkBoundsChange` repo
 recompute it) and emits when the list differs from the one reported last: a change can move while the rows keep
 their height (one changed line becoming another), which `onScroll`'s values cannot show. `setScrollOffset` sets
 `scroll_y` and scrolls the view without an animation, clamped to the rows, for a thumb that follows the pointer
-(`goToHunk` and `scrollToFile`, discrete jumps, animate). A target past the rows is kept in `pending_offset` while the rows still change: the first layout that reaches it applies it, and when the rows stop short of it the clamp stands (`offset_pending`, from `report_scroll`).
+(`goToHunk` and `scrollToFile`, discrete jumps, animate). A view that cannot place the target yet (no size, no rows, or its rows not laid out at the height they have
+now: `laid_rows`, from the rows' `on_layout`) keeps it in `pending_offset` and writes nothing. `offset_pending` (from
+`report_scroll` and the layout handlers) applies it at the first layout of the rows, clamped to their end, and clears it.
+Only that, a newer call, a navigation (`wait_for_layout`) or a scroll by the user (`scroll_reported`: a report that
+moves the offset and is no clamp to the end) clears it; a resize, a re-wrap or the same offset reported again does not.
+A view with laid-out rows writes at once and keeps nothing.
 
 **Lines in view.** `visibleRange()` and `onVisibleRangeChange` give the lines of each side in the viewport, for an
 app that decorates only those (a decoration per token of a long file, both sides, is a list too long to cross to the
