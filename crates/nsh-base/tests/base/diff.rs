@@ -2358,3 +2358,44 @@ fn the_composer_stays_made_while_it_holds_the_keyboard() {
         "the composer stays made without the keyboard"
     );
 }
+
+/// The selected lines' ground is the first child of the row's line: over its
+/// tint and under its text, which an opaque selection color would hide.
+#[test]
+fn the_ground_of_selected_lines_is_under_their_text() {
+    let mut app = start(one_change());
+    see(&mut app, "line ten");
+    app.press("id:select-old").unwrap();
+    see(&mut app, "Selection Old 8-9");
+    let nodes = app.screen().layout_nodes();
+    let position = |id| nodes.iter().position(|n| n.id == id).unwrap();
+    let span = nodes
+        .iter()
+        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.trim() == "line 9"))
+        .expect("the selected line is laid out");
+    let line = nodes
+        .iter()
+        .find(|n| n.id == span.parent)
+        .expect("its row is laid out");
+    let grounds: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.parent == line.id && n.id != span.id && n.text.is_none())
+        .collect();
+    assert_eq!(grounds.len(), 1, "one ground in the selected line");
+    assert!(
+        position(grounds[0].id) < position(span.id),
+        "the ground is under the text"
+    );
+    assert_eq!(grounds[0].bounds, line.bounds, "the ground fills the row");
+    // A line that is not selected has none.
+    let other = nodes
+        .iter()
+        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.trim() == "line 8"))
+        .expect("another line is laid out");
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n.parent == other.parent && n.id != other.id && n.text.is_none()),
+        "a line that is not selected has no ground"
+    );
+}
