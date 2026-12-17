@@ -178,7 +178,10 @@ now: `laid_rows`, from the rows' `on_layout`) keeps it in `pending_offset` and w
 `report_scroll` and the layout handlers) applies it at the first layout of the rows, clamped to their end, and clears it.
 Only that, a newer call, a navigation (`wait_for_layout`) or a scroll by the user (`scroll_reported`: a report that
 moves the offset and is no clamp to the end) clears it; a resize, a re-wrap or the same offset reported again does not.
-A view with laid-out rows writes at once and keeps nothing.
+A view with laid-out rows writes at once (`write_offset`); a target past their end is kept too, with the height of
+the rows it was written on (`placed_on`), and `offset_pending` applies it once rows of another height are laid out: a patch
+set in the same batch as the call (the call runs before the rows are rebuilt) or rows loaded later. A target inside the
+rows keeps nothing.
 
 **Lines in view.** `visibleRange()` and `onVisibleRangeChange` give the lines of each side in the viewport, for an
 app that decorates only those (a decoration per token of a long file, both sides, is a list too long to cross to the

@@ -1427,6 +1427,10 @@ pub(crate) struct Dv {
     pub(crate) pending_offset: Rc<Cell<Option<Points>>>,
     /// The height the rows were laid out at last.
     pub(crate) laid_rows: Rc<Cell<Points>>,
+    /// The height of the rows `pending_offset` was written on, when the call
+    /// found them laid out: it waits for other rows (another height). `None`:
+    /// not written yet.
+    pub(crate) placed_on: Rc<Cell<Option<Points>>>,
 }
 
 /// Where the ref asked to scroll before the first layout.
@@ -1475,6 +1479,7 @@ impl Dv {
             pending_jump: Rc::default(),
             pending_offset: Rc::default(),
             laid_rows: Rc::default(),
+            placed_on: Rc::default(),
         };
         // Before the texts: with the built-in highlighting off they are
         // never parsed.

@@ -725,15 +725,20 @@ impl Dv {
     /// Scrolls `y` to the top of the view (as far as the content goes) at once.
     /// A view that cannot place it yet (it has no size or no rows, or has not
     /// laid its rows out since they last changed) keeps it for the first layout
-    /// of the rows (see `offset_pending`).
+    /// of the rows (see `offset_pending`). A target past the end of laid-out
+    /// rows is written clamped and kept too, for rows that come after it (a
+    /// patch set in the same batch, rows loaded later).
     pub(crate) fn set_scroll_offset(&self, y: Points) {
         // The last scroll asked for wins over a jump still waiting.
         self.drop_pending_jump();
         if self.rows_laid_out() {
-            self.pending_offset.set(None);
             self.write_offset(y);
+            let past_end = y > self.scroll_range_end();
+            self.pending_offset.set(past_end.then_some(y));
+            self.placed_on.set(Some(self.st.borrow().geometry.height()));
         } else {
             self.pending_offset.set(Some(y));
+            self.placed_on.set(None);
         }
     }
 
@@ -784,7 +789,12 @@ impl Dv {
             let Some(y) = dv.pending_offset.get() else {
                 return;
             };
-            if dv.rows_laid_out() {
+            let rows = dv.st.borrow().geometry.height();
+            let placed = dv
+                .placed_on
+                .get()
+                .is_some_and(|h| (h - rows).abs() < px(0.5));
+            if dv.rows_laid_out() && !placed {
                 dv.pending_offset.set(None);
                 dv.write_offset(y);
             }
