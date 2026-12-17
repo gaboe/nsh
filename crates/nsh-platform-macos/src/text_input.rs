@@ -87,8 +87,8 @@ use objc2_app_kit::{
     NSScrollView, NSSecureTextField, NSSecureTextFieldCell, NSSpellChecker, NSText,
     NSTextAlignment, NSTextDelegate, NSTextElement, NSTextElementProvider, NSTextField,
     NSTextFieldCell, NSTextFieldDelegate, NSTextInputClient, NSTextInputTraitType,
-    NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextStorage,
-    NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate,
+    NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation,
+    NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate,
     NSValidatedUserInterfaceItem, NSView, NSWritingDirection,
 };
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};

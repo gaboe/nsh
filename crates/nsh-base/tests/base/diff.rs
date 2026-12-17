@@ -2371,7 +2371,11 @@ fn the_ground_of_selected_lines_is_under_their_text() {
     let position = |id| nodes.iter().position(|n| n.id == id).unwrap();
     let span = nodes
         .iter()
-        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.trim() == "line 9"))
+        .find(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.text.trim() == "line 9")
+        })
         .expect("the selected line is laid out");
     let line = nodes
         .iter()
@@ -2390,7 +2394,11 @@ fn the_ground_of_selected_lines_is_under_their_text() {
     // A line that is not selected has none.
     let other = nodes
         .iter()
-        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.trim() == "line 8"))
+        .find(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.text.trim() == "line 8")
+        })
         .expect("another line is laid out");
     assert!(
         !nodes

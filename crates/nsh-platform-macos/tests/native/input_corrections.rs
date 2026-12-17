@@ -74,11 +74,23 @@ fn corrections_on(text: &NSTextView) -> Vec<&'static str> {
             on.push(name);
         }
     };
-    note("continuous spell checking", text.isContinuousSpellCheckingEnabled());
+    note(
+        "continuous spell checking",
+        text.isContinuousSpellCheckingEnabled(),
+    );
     note("grammar checking", text.isGrammarCheckingEnabled());
-    note("spelling correction", text.isAutomaticSpellingCorrectionEnabled());
-    note("quote substitution", text.isAutomaticQuoteSubstitutionEnabled());
-    note("dash substitution", text.isAutomaticDashSubstitutionEnabled());
+    note(
+        "spelling correction",
+        text.isAutomaticSpellingCorrectionEnabled(),
+    );
+    note(
+        "quote substitution",
+        text.isAutomaticQuoteSubstitutionEnabled(),
+    );
+    note(
+        "dash substitution",
+        text.isAutomaticDashSubstitutionEnabled(),
+    );
     note("text replacement", text.isAutomaticTextReplacementEnabled());
     note("text completion", text.isAutomaticTextCompletionEnabled());
     note(
@@ -148,7 +160,9 @@ pub(super) fn run() {
     // focus, `default-line` leaves it to the user's settings again.
     let plain = field("plain-line");
     assert!(window.makeFirstResponder(Some(&plain)));
-    until("plain-line is not edited", || plain.currentEditor().is_some());
+    until("plain-line is not edited", || {
+        plain.currentEditor().is_some()
+    });
     assert_eq!(
         corrections_on(&editing(&plain)),
         Vec::<&str>::new(),
@@ -157,7 +171,9 @@ pub(super) fn run() {
 
     let default = field("default-line");
     assert!(window.makeFirstResponder(Some(&default)));
-    until("default-line is not edited", || default.currentEditor().is_some());
+    until("default-line is not edited", || {
+        default.currentEditor().is_some()
+    });
     assert!(
         corrections_on(&editing(&default)).contains(&"continuous spell checking"),
         "default-line kept the corrections of plain-line"
