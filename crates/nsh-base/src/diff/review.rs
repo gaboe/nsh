@@ -764,6 +764,7 @@ impl Dv {
     pub(crate) fn set_scroll_offset(&self, y: Points) {
         // The last scroll asked for wins over a jump still waiting.
         self.drop_pending_jump();
+        eprintln!("[es] set y={} laid_out={} rows={} laid_rows={} end={} cur={}", y.0, self.laid_out(), self.st.borrow().geometry.height().0, self.laid_rows.get().0, self.scroll_range_end().0, self.content_scroll_y.get_untracked().0);
         if self.rows_laid_out() {
             self.write_offset(y);
             let past_end = y > self.scroll_range_end();
@@ -822,6 +823,7 @@ impl Dv {
         let end = (e.content_size.height - e.size.height).max(Points::ZERO);
         let own = (y - before).abs() < px(0.5) || (y < before && (y - end).abs() < px(0.5));
         if !own {
+            eprintln!("[es] dropped by user scroll before={} y={}", before.0, y.0);
             self.pending_offset.set(None);
         }
     }
@@ -847,7 +849,9 @@ impl Dv {
                 .placed_on
                 .get()
                 .is_some_and(|h| (h - rows).abs() < px(0.5));
+            eprintln!("[es] pending y={} rows={} laid_rows={} placed={} laid={}", y.0, rows.0, dv.laid_rows.get().0, placed, dv.rows_laid_out());
             if dv.rows_laid_out() && !placed {
+                eprintln!("[es] apply y={}", y.0);
                 dv.pending_offset.set(None);
                 dv.write_offset(y);
             }
