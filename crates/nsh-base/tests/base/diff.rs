@@ -2284,7 +2284,9 @@ fn run_offset_scenario(scenario: &Scenario) -> Result<(), String> {
 /// does meanwhile (resize, new rows with a resize, a re-wrap); a target past
 /// the rows is clamped to their end once and gone; a newer call, a navigation
 /// and the user's own scroll replace it; a call on rows that are laid out
-/// scrolls at once and keeps nothing.
+/// scrolls at once, and a target past their end is also kept for rows that
+/// come after it (the batch of a new patch, rows loaded later) until the user
+/// scrolls.
 #[test]
 fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows() {
     use Step::*;
@@ -2356,7 +2358,7 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
             expected: 40.0,
         },
         Scenario {
-            name: "call on rows laid out keeps nothing: user scroll stays when rows grow",
+            name: "call past the end of laid-out rows: a user scroll drops it, it stays when rows grow",
             // At the end already: the call past it writes the same offset again.
             props: OffsetProps {
                 rows: true,
