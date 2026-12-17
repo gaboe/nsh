@@ -1999,6 +1999,29 @@ struct OffsetProps {
     height: f32,
     /// The offset the app asks for as the view mounts, before its first layout.
     call: Option<f32>,
+    /// What the view shows at mount.
+    mount: Mount,
+}
+
+/// What the harness view shows at mount.
+#[derive(Clone, Copy, Default, PartialEq, PropEnum)]
+enum Mount {
+    /// The texts `rows` and `height` say: none, or many lines changed.
+    #[default]
+    Texts,
+    /// One changed line, as texts: rows already laid out, a few points tall.
+    OneLine,
+    /// One changed line, as a patch.
+    OneLinePatch,
+}
+
+/// A patch of `count` lines, each changed (`count` rows).
+fn patch_of(count: usize) -> String {
+    let mut patch = format!("--- a/f.txt\n+++ b/f.txt\n@@ -1,{count} +1,{count} @@\n");
+    for i in 1..=count {
+        patch.push_str(&format!("-line {i}\n+line {i} new\n"));
+    }
+    patch
 }
 
 /// Rows with `changes` changes of one line each, ten lines apart.
@@ -2024,14 +2047,18 @@ fn Offset(props: OffsetProps) -> impl IntoElement {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let (first_old, first_new) = match (props.rows, props.height == 0.0) {
+    let (first_old, first_new) = match (props.mount, props.rows, props.height == 0.0) {
+        (Mount::OneLine, ..) => (lines(1, ""), lines(1, " new")),
+        (Mount::OneLinePatch, ..) => (String::new(), String::new()),
         // The closed view holds the rows with many changes.
-        (true, true) => spread(120, 12),
-        (true, false) => (lines(60, ""), lines(60, " new")),
+        (_, true, true) => spread(120, 12),
+        (_, true, false) => (lines(60, ""), lines(60, " new")),
         _ => (String::new(), String::new()),
     };
     let old = signal(first_old);
     let new = signal(first_new);
+    let patched = props.mount == Mount::OneLinePatch;
+    let patch = signal(patch_of(1));
     let height = signal(props.height);
     let scrolled = signal(String::from("-"));
     let log = signal(String::new());
@@ -2050,36 +2077,33 @@ fn Offset(props: OffsetProps) -> impl IntoElement {
     fn button(id: &'static str, press: impl Fn() + 'static) -> View {
         view().test_id(id).w(px(20.0)).h(px(20.0)).on_press(press)
     }
+    let diff = diff_view()
+        .test_id("diff")
+        .layout(DiffLayout::Split)
+        .component_ref(&dv)
+        .on_scroll(move |e: &DiffViewEvent| {
+            if let DiffViewEvent::Scroll(offset, content, size) = e {
+                scrolled.set(format!(
+                    "{} {} {} {} {}",
+                    offset.x.0, offset.y.0, content.width.0, content.height.0, size.height.0
+                ));
+                // Every report, in order: the last of a frame hides the ones before.
+                log.update(|l| l.push_str(&format!("{}/{};", offset.y.0, content.height.0)));
+            }
+        })
+        .size_full();
+    let diff = if patched {
+        diff.patch(move || SharedString::from(patch.get()))
+    } else {
+        diff.old_value(move || SharedString::from(old.get()))
+            .new_value(move || SharedString::from(new.get()))
+    };
     view()
         .child(
             view()
                 .w(px(800.0))
                 .h(move || Length::from(px(height.get())))
-                .child(
-                    diff_view()
-                        .test_id("diff")
-                        .layout(DiffLayout::Split)
-                        .component_ref(&dv)
-                        .old_value(move || SharedString::from(old.get()))
-                        .new_value(move || SharedString::from(new.get()))
-                        .on_scroll(move |e: &DiffViewEvent| {
-                            if let DiffViewEvent::Scroll(offset, content, size) = e {
-                                scrolled.set(format!(
-                                    "{} {} {} {} {}",
-                                    offset.x.0,
-                                    offset.y.0,
-                                    content.width.0,
-                                    content.height.0,
-                                    size.height.0
-                                ));
-                                // Every report, in order: the last of a frame hides the ones before.
-                                log.update(|l| {
-                                    l.push_str(&format!("{}/{};", offset.y.0, content.height.0))
-                                });
-                            }
-                        })
-                        .size_full(),
-                ),
+                .child(diff),
         )
         .child(text("Mounted"))
         .child(text(move || format!("Scrolled {}", scrolled.get())))
@@ -2106,6 +2130,21 @@ fn Offset(props: OffsetProps) -> impl IntoElement {
                 old.set(lines(60, ""));
                 new.set(lines(60, " new"));
                 height.set(400.0);
+            })
+        }))
+        // The rows and the call in one batch.
+        .child(button("rows_call", move || {
+            batch(|| {
+                old.set(lines(60, ""));
+                new.set(lines(60, " new"));
+                api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))))
+            })
+        }))
+        // A new patch and the call in one batch.
+        .child(button("patch_call", move || {
+            batch(|| {
+                patch.set(patch_of(60));
+                api(&|a| a.set_scroll_offset(point(px(0.0), px(600.0))))
             })
         }))
         .child(button("shrink", move || height.set(300.0)))
@@ -2253,6 +2292,13 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
         rows: false,
         height: 400.0,
         call,
+        mount: Mount::Texts,
+    };
+    let one_line = |call| OffsetProps {
+        rows: false,
+        height: 400.0,
+        call,
+        mount: Mount::OneLine,
     };
     let scenarios = [
         // Rows at mount: placed as soon as laid out, as before.
@@ -2262,6 +2308,7 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
                 rows: true,
                 height: 400.0,
                 call: Some(40.0),
+                mount: Mount::Texts,
             },
             steps: &[Frames(30)],
             expected: 40.0,
@@ -2315,6 +2362,7 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
                 rows: true,
                 height: 400.0,
                 call: Some(800.0),
+                mount: Mount::Texts,
             },
             steps: &[
                 Frames(10),
@@ -2344,8 +2392,39 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
                 rows: false,
                 height: 700.0,
                 call: Some(600.0),
+                mount: Mount::Texts,
             },
             steps: &[Frames(3), Press("both"), Frames(30)],
+            expected: 600.0,
+        },
+        // Rows laid out a few points tall, then the call in the batch of new rows.
+        Scenario {
+            name: "call in the batch of new rows, old rows laid out",
+            props: one_line(None),
+            steps: &[Frames(10), Press("rows_call"), Frames(30)],
+            expected: 40.0,
+        },
+        // The call on rows a few points tall; the new rows come a few frames later.
+        Scenario {
+            name: "call on a mounted view whose new rows arrive later",
+            props: one_line(None),
+            steps: &[
+                Frames(10),
+                Press("c40"),
+                Frames(3),
+                Press("rows"),
+                Frames(30),
+            ],
+            expected: 40.0,
+        },
+        // 600 is past the old content and inside the new.
+        Scenario {
+            name: "call in the batch of a new patch, old patch laid out",
+            props: OffsetProps {
+                mount: Mount::OneLinePatch,
+                ..one_line(None)
+            },
+            steps: &[Frames(10), Press("patch_call"), Frames(30)],
             expected: 600.0,
         },
         Scenario {
@@ -2354,6 +2433,7 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
                 rows: true,
                 height: 0.0,
                 call: Some(40.0),
+                mount: Mount::Texts,
             },
             steps: &[Frames(3), Press("open"), Frames(30)],
             expected: 40.0,
@@ -2364,6 +2444,7 @@ fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows(
                 rows: true,
                 height: 0.0,
                 call: Some(100_000.0),
+                mount: Mount::Texts,
             },
             steps: &[
                 Frames(3),
