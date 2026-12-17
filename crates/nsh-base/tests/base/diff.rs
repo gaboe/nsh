@@ -2003,7 +2003,7 @@ struct OffsetProps {
 
 /// Rows with `changes` changes of one line each, ten lines apart.
 fn spread(count: usize, changed: usize) -> (String, String) {
-    let line = |i: usize, new: bool| match new && i % 10 == 0 && i / 10 <= changed {
+    let line = |i: usize, new: bool| match new && i.is_multiple_of(10) && i / 10 <= changed {
         true => format!("line {i} new"),
         false => format!("line {i}"),
     };
@@ -2047,13 +2047,9 @@ fn Offset(props: OffsetProps) -> impl IntoElement {
             api(&|a| a.set_scroll_offset(point(px(0.0), px(target))))
         });
     }
-    let button = |id: &'static str, press: Box<dyn Fn()>| {
-        view()
-            .test_id(id)
-            .w(px(20.0))
-            .h(px(20.0))
-            .on_press(move || press())
-    };
+    fn button(id: &'static str, press: impl Fn() + 'static) -> View {
+        view().test_id(id).w(px(20.0)).h(px(20.0)).on_press(press)
+    }
     view()
         .child(
             view()
@@ -2089,61 +2085,46 @@ fn Offset(props: OffsetProps) -> impl IntoElement {
         .child(text(move || format!("Scrolled {}", scrolled.get())))
         .child(text(move || format!("Log {}", log.get())))
         .child(text(move || format!("Offset {}", offset.get())))
-        .child(button(
-            "read",
-            Box::new(move || api(&|a| offset.set(format!("{}", a.scroll_offset().y.0)))),
-        ))
-        .child(button(
-            "rows",
-            Box::new(move || {
-                batch(|| {
-                    old.set(lines(60, ""));
-                    new.set(lines(60, " new"));
-                })
-            }),
-        ))
-        .child(button(
-            "grow",
-            Box::new(move || {
-                batch(|| {
-                    old.set(lines(120, ""));
-                    new.set(lines(120, " new"));
-                })
-            }),
-        ))
+        .child(button("read", move || {
+            api(&|a| offset.set(format!("{}", a.scroll_offset().y.0)))
+        }))
+        .child(button("rows", move || {
+            batch(|| {
+                old.set(lines(60, ""));
+                new.set(lines(60, " new"));
+            })
+        }))
+        .child(button("grow", move || {
+            batch(|| {
+                old.set(lines(120, ""));
+                new.set(lines(120, " new"));
+            })
+        }))
         // The rows and a view of 400 in one batch.
-        .child(button(
-            "both",
-            Box::new(move || {
-                batch(|| {
-                    old.set(lines(60, ""));
-                    new.set(lines(60, " new"));
-                    height.set(400.0);
-                })
-            }),
-        ))
-        .child(button("shrink", Box::new(move || height.set(300.0))))
-        .child(button("open", Box::new(move || height.set(400.0))))
-        .child(button(
-            "c40",
-            Box::new(move || api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))))),
-        ))
-        .child(button(
-            "cbig",
-            Box::new(move || api(&|a| a.set_scroll_offset(point(px(0.0), px(100_000.0))))),
-        ))
-        .child(button("hunk", Box::new(move || api(&|a| a.go_to_hunk(8)))))
+        .child(button("both", move || {
+            batch(|| {
+                old.set(lines(60, ""));
+                new.set(lines(60, " new"));
+                height.set(400.0);
+            })
+        }))
+        .child(button("shrink", move || height.set(300.0)))
+        .child(button("open", move || height.set(400.0)))
+        .child(button("c40", move || {
+            api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))))
+        }))
+        .child(button("cbig", move || {
+            api(&|a| a.set_scroll_offset(point(px(0.0), px(100_000.0))))
+        }))
+        .child(button("hunk", move || api(&|a| a.go_to_hunk(8))))
         // Fewer changes: hunk 8 is gone.
-        .child(button(
-            "fewer",
-            Box::new(move || {
-                let (o, n) = spread(120, 6);
-                batch(|| {
-                    old.set(o);
-                    new.set(n);
-                })
-            }),
-        ))
+        .child(button("fewer", move || {
+            let (o, n) = spread(120, 6);
+            batch(|| {
+                old.set(o);
+                new.set(n);
+            })
+        }))
 }
 
 /// One step of a `set_scroll_offset` scenario.
