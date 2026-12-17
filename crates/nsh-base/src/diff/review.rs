@@ -767,7 +767,7 @@ impl Dv {
         if self.rows_laid_out() {
             self.write_offset(y);
             let past_end = y > self.scroll_range_end();
-            self.pending_offset.set(past_end.then_some(y));
+            let _ = past_end; self.pending_offset.set(None);
             self.placed_on.set(Some(self.st.borrow().geometry.height()));
         } else {
             // The scroll ends the user's drag or glide, and a navigation the
