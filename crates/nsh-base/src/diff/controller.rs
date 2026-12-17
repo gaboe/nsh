@@ -1405,16 +1405,6 @@ pub(crate) struct Dv {
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
-    /// A `set_scroll_offset` target the view could not place when it was asked
-    /// for (no size, no rows, rows not laid out yet): the first layout of the
-    /// rows applies it.
-    pub(crate) pending_offset: Rc<Cell<Option<Points>>>,
-    /// The height the rows were laid out at last.
-    pub(crate) laid_rows: Rc<Cell<Points>>,
-    /// The height of the rows `pending_offset` was written on, when the call
-    /// found them laid out: it waits for other rows (another height). `None`:
-    /// not written yet.
-    pub(crate) placed_on: Rc<Cell<Option<Points>>>,
 }
 
 /// Where the ref asked to scroll before the first layout.
@@ -1462,9 +1452,6 @@ impl Dv {
             held: Rc::default(),
             held_rev: signal(0),
             pending_jump: Rc::default(),
-            pending_offset: Rc::default(),
-            laid_rows: Rc::default(),
-            placed_on: Rc::default(),
         };
         // Before the texts: with the built-in highlighting off they are
         // never parsed.
@@ -1873,8 +1860,6 @@ impl Dv {
     /// their wrapped heights. The last jump asked for is made. `true` when
     /// kept.
     fn wait_for_layout(&self, jump: Jump) -> bool {
-        // A navigation asked for later replaces an offset still waiting.
-        self.pending_offset.set(None);
         if self.laid_out() {
             *self.pending_jump.borrow_mut() = None;
             return false;
@@ -1884,7 +1869,7 @@ impl Dv {
     }
 
     /// The view has a height to scroll in.
-    pub(crate) fn laid_out(&self) -> bool {
+    fn laid_out(&self) -> bool {
         self.viewport.get_untracked().height > Points::ZERO
     }
 

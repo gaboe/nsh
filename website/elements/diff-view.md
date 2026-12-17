@@ -367,7 +367,7 @@ size; the last one called wins, and `setScrollOffset` drops a waiting one.
 | `toggleFile(path)` | Collapses the file at `path`, or expands it when collapsed. |
 | `hunkBounds()` | `Promise<DiffHunkBounds[]>`: where each change is in the rows, in order ([An overview ruler](#an-overview-ruler)). |
 | `scrollOffset()` | `Promise<Point>`: how far the rows are scrolled (`x` is 0). |
-| `setScrollOffset(offset)` | Scrolls the rows to `offset.y` at once, as far as they go, as a thumb follows the pointer that drags it. A view that has no size or no rows yet, or has not laid its rows out since they last changed, keeps the offset and applies it, clamped to the end of the rows, at the first layout of its rows; nothing waits after that. A later `setScrollOffset`, `goToHunk` or `scrollToFile`, or the user scrolling, drops a waiting offset; a resize or a re-wrap does not. A view with laid-out rows scrolls at once; an offset past the end of those rows is also kept, and applied when rows of another height are laid out (a new patch set in the same batch as the call, rows loaded later). |
+| `setScrollOffset(offset)` | Scrolls the rows to `offset.y` at once, as far as they go, as a thumb follows the pointer that drags it. |
 
 `nextHunk()` and `previousHunk()` go on from the change they went to while the view stays there, and otherwise from
 the top of the view, so a change near the end that cannot scroll to the top still counts. Next and previous change
