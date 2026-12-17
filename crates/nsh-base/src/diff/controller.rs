@@ -809,8 +809,12 @@ pub(crate) struct Dv {
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
-    /// An offset kept until the rows reach it (see `PendingOffset`).
-    pub(crate) pending_offset: Rc<RefCell<Option<PendingOffset>>>,
+    /// A `set_scroll_offset` target the view could not place when it was asked
+    /// for (no size, no rows, rows not laid out yet): the first layout of the
+    /// rows applies it.
+    pub(crate) pending_offset: Rc<Cell<Option<Points>>>,
+    /// The height the rows were laid out at last.
+    pub(crate) laid_rows: Rc<Cell<Points>>,
 }
 
 /// Where the ref asked to scroll before the first layout.
@@ -818,17 +822,6 @@ pub(crate) struct Dv {
 enum Jump {
     File(String),
     Hunk(usize),
-}
-
-/// A `set_scroll_offset` target past the rows there were when it was asked
-/// for. It waits while the rows still change, and the first layout that
-/// reaches it applies it.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PendingOffset {
-    /// The offset asked for, in the content's coordinates (with the inset).
-    pub(crate) y: Points,
-    /// The rows' revision when the target was last checked.
-    pub(crate) rev: u64,
 }
 
 impl Dv {
@@ -864,6 +857,7 @@ impl Dv {
             rows_window: Default::default(),
             pending_jump: Rc::default(),
             pending_offset: Rc::default(),
+            laid_rows: Rc::default(),
         };
         dv.follow_props();
         dv.report_scroll();
@@ -1229,6 +1223,8 @@ impl Dv {
     /// their wrapped heights. The last jump asked for is made. `true` when
     /// kept.
     fn wait_for_layout(&self, jump: Jump) -> bool {
+        // A navigation asked for later replaces an offset still waiting.
+        self.pending_offset.set(None);
         if self.laid_out() {
             *self.pending_jump.borrow_mut() = None;
             return false;

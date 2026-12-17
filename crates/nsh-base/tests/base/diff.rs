@@ -1989,54 +1989,79 @@ fn a_content_sized_view_with_a_content_inset_has_no_stray_scroll_range() {
     see(&mut app, "Scrolled 0 0 800 60 60");
 }
 
-/// A `set_scroll_offset` to 40 made before the rows exist keeps its offset.
-/// Case 0 calls as the view mounts with its texts; case 1 calls in the batch
-/// of the texts on a mounted view; case 2 calls as it mounts and the rows
-/// come a few frames later; case 3 calls on a mounted view and the rows come
-/// a few frames later. Every frame that shows all the rows reports 40, as the
-/// same call made once the rows exist does.
-#[test]
-fn a_scroll_offset_set_before_the_rows_exist_is_kept() {
-    #[derive(Clone, PartialEq, Props)]
-    struct OffsetProps {
-        /// The case, 0 to 3 (see the test).
-        case: u32,
-    }
+/// What a `set_scroll_offset` scenario does in the harness below: how the view
+/// starts and what the app does next.
+#[derive(Clone, PartialEq, Props)]
+struct OffsetProps {
+    /// The rows at mount: 60 lines, all changed (1200 tall).
+    rows: bool,
+    /// The height of the view's box at mount.
+    height: f32,
+    /// The offset the app asks for as the view mounts, before its first layout.
+    call: Option<f32>,
+}
 
-    #[component]
-    fn Offset(props: OffsetProps) -> impl IntoElement {
-        let case = props.case;
-        let lines = |suffix: &str| {
-            (1..=60)
-                .map(|i| format!("line {i}{suffix}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let (first_old, first_new) = match case {
-            0 => (lines(""), lines(" new")),
-            2 | 4 | 5 => (String::new(), String::new()),
-            _ => ("a".to_string(), "a".to_string()),
-        };
-        let old = signal(first_old);
-        let new = signal(first_new);
-        let scrolled = signal(String::from("-"));
-        let offset = signal(String::from("-"));
-        let dv = component_ref::<DiffView>();
-        let api = move |f: &dyn Fn(&DiffViewApi)| {
-            if let Some(api) = dv.api::<DiffViewApi>() {
-                f(&api);
-            }
-        };
-        if matches!(case, 0 | 2 | 4 | 5) {
-            let target = if case >= 4 { 100_000.0 } else { 40.0 };
-            nsh_core::element::after_render(move || {
-                api(&|a| a.set_scroll_offset(point(px(0.0), px(target))))
-            });
+/// Rows with `changes` changes of one line each, ten lines apart.
+fn spread(count: usize, changed: usize) -> (String, String) {
+    let line = |i: usize, new: bool| match new && i % 10 == 0 && i / 10 <= changed {
+        true => format!("line {i} new"),
+        false => format!("line {i}"),
+    };
+    let text = |new: bool| {
+        (1..=count)
+            .map(|i| line(i, new))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    (text(false), text(true))
+}
+
+#[component]
+fn Offset(props: OffsetProps) -> impl IntoElement {
+    let lines = |count: usize, suffix: &str| {
+        (1..=count)
+            .map(|i| format!("line {i}{suffix}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (first_old, first_new) = match (props.rows, props.height == 0.0) {
+        // The closed view holds the rows with many changes.
+        (true, true) => spread(120, 12),
+        (true, false) => (lines(60, ""), lines(60, " new")),
+        _ => (String::new(), String::new()),
+    };
+    let old = signal(first_old);
+    let new = signal(first_new);
+    let height = signal(props.height);
+    let scrolled = signal(String::from("-"));
+    let log = signal(String::new());
+    let offset = signal(String::from("-"));
+    let dv = component_ref::<DiffView>();
+    let api = move |f: &dyn Fn(&DiffViewApi)| {
+        if let Some(api) = dv.api::<DiffViewApi>() {
+            f(&api);
         }
+    };
+    if let Some(target) = props.call {
+        nsh_core::element::after_render(move || {
+            api(&|a| a.set_scroll_offset(point(px(0.0), px(target))))
+        });
+    }
+    let button = |id: &'static str, press: Box<dyn Fn()>| {
         view()
-            .child(
-                view().w(px(800.0)).h(px(400.0)).child(
+            .test_id(id)
+            .w(px(20.0))
+            .h(px(20.0))
+            .on_press(move || press())
+    };
+    view()
+        .child(
+            view()
+                .w(px(800.0))
+                .h(move || Length::from(px(height.get())))
+                .child(
                     diff_view()
+                        .test_id("diff")
                         .layout(DiffLayout::Split)
                         .component_ref(&dv)
                         .old_value(move || SharedString::from(old.get()))
@@ -2051,142 +2076,328 @@ fn a_scroll_offset_set_before_the_rows_exist_is_kept() {
                                     content.height.0,
                                     size.height.0
                                 ));
+                                // Every report, in order: the last of a frame hides the ones before.
+                                log.update(|l| {
+                                    l.push_str(&format!("{}/{};", offset.y.0, content.height.0))
+                                });
                             }
                         })
                         .size_full(),
                 ),
-            )
-            .child(text("Mounted"))
-            .child(text(move || format!("Scrolled {}", scrolled.get())))
-            .child(text(move || format!("Offset {}", offset.get())))
-            .child(
-                view()
-                    .test_id("read")
-                    .w(px(20.0))
-                    .h(px(20.0))
-                    .on_press(move || api(&|a| offset.set(format!("{}", a.scroll_offset().y.0)))),
-            )
-            .child(
-                view()
-                    .test_id("call")
-                    .w(px(20.0))
-                    .h(px(20.0))
-                    .on_press(move || api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))))),
-            )
-            .child(
-                view()
-                    .test_id("rows")
-                    .w(px(20.0))
-                    .h(px(20.0))
-                    .on_press(move || {
-                        batch(|| {
-                            old.set(lines(""));
-                            new.set(lines(" new"));
-                        })
-                    }),
-            )
-            .child(
-                view()
-                    .test_id("go")
-                    .w(px(20.0))
-                    .h(px(20.0))
-                    .on_press(move || {
-                        batch(|| {
-                            old.set(lines(""));
-                            new.set(lines(" new"));
-                            api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))));
-                        })
-                    }),
-            )
-    }
-
-    /// One sample per frame: the view's (`offset y`, `rows' height`) as it last
-    /// reported them, `None` before it reported.
-    fn sample(app: &mut Headless, frames: usize) -> Vec<Option<(f32, f32)>> {
-        (0..frames)
-            .map(|_| {
-                app.wait(std::time::Duration::from_millis(16)).unwrap();
-                scrolled(app.screen()).and_then(|s| {
-                    let p: Vec<f32> = s.split(' ').filter_map(|x| x.parse().ok()).collect();
-                    Some((*p.get(1)?, *p.get(3)?))
+        )
+        .child(text("Mounted"))
+        .child(text(move || format!("Scrolled {}", scrolled.get())))
+        .child(text(move || format!("Log {}", log.get())))
+        .child(text(move || format!("Offset {}", offset.get())))
+        .child(button(
+            "read",
+            Box::new(move || api(&|a| offset.set(format!("{}", a.scroll_offset().y.0)))),
+        ))
+        .child(button(
+            "rows",
+            Box::new(move || {
+                batch(|| {
+                    old.set(lines(60, ""));
+                    new.set(lines(60, " new"));
                 })
-            })
-            .collect()
-    }
+            }),
+        ))
+        .child(button(
+            "grow",
+            Box::new(move || {
+                batch(|| {
+                    old.set(lines(120, ""));
+                    new.set(lines(120, " new"));
+                })
+            }),
+        ))
+        // The rows and a view of 400 in one batch.
+        .child(button(
+            "both",
+            Box::new(move || {
+                batch(|| {
+                    old.set(lines(60, ""));
+                    new.set(lines(60, " new"));
+                    height.set(400.0);
+                })
+            }),
+        ))
+        .child(button("shrink", Box::new(move || height.set(300.0))))
+        .child(button("open", Box::new(move || height.set(400.0))))
+        .child(button(
+            "c40",
+            Box::new(move || api(&|a| a.set_scroll_offset(point(px(0.0), px(40.0))))),
+        ))
+        .child(button(
+            "cbig",
+            Box::new(move || api(&|a| a.set_scroll_offset(point(px(0.0), px(100_000.0))))),
+        ))
+        .child(button("hunk", Box::new(move || api(&|a| a.go_to_hunk(8)))))
+        // Fewer changes: hunk 8 is gone.
+        .child(button(
+            "fewer",
+            Box::new(move || {
+                let (o, n) = spread(120, 6);
+                batch(|| {
+                    old.set(o);
+                    new.set(n);
+                })
+            }),
+        ))
+}
 
-    fn read_offset(app: &mut Headless) -> f32 {
-        app.press("id:read").unwrap();
-        app.screen()
-            .texts()
-            .iter()
-            .find_map(|t| t.trim().strip_prefix("Offset ")?.parse().ok())
-            .expect("the offset reads")
-    }
+/// One step of a `set_scroll_offset` scenario.
+#[derive(Clone, Copy)]
+enum Step {
+    Press(&'static str),
+    Frames(usize),
+    /// The user drags the view by this much (negative: back).
+    Drag(f32),
+}
 
-    let mut failures = Vec::new();
-    for case in 0..6u32 {
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(px(900.0), px(900.0)),
-            ..EngineConfig::new(nsh_testing::windowed_root_with::<Offset>(move || {
-                OffsetProps { case }
-            }))
+/// A `set_scroll_offset` scenario: the harness' props, the steps, and the offset the
+/// view must read after them, with every frame after the last step showing it.
+struct Scenario {
+    name: &'static str,
+    props: OffsetProps,
+    steps: &'static [Step],
+    expected: f32,
+}
+
+/// Runs `scenario`: every frame's last report (`offset y`, `rows' height`)
+/// with the number of steps done before it, every report in order, and the
+/// offset read at the end.
+fn run_offset_scenario(scenario: &Scenario) -> Result<(), String> {
+    let props = scenario.props.clone();
+    let mut app = Headless::start(EngineConfig {
+        viewport: Size::new(px(900.0), px(1300.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root_with::<Offset>(move || {
+            props.clone()
+        }))
+    })
+    .expect("starts");
+    see(&mut app, "Mounted");
+    let mut frames: Vec<(usize, Option<(f32, f32)>)> = Vec::new();
+    for (done, step) in scenario.steps.iter().enumerate() {
+        match *step {
+            Step::Press(id) => app.press(&format!("id:{id}")).unwrap(),
+            Step::Drag(by) => {
+                if let Err(e) = app.scroll("id:diff", px(by)) {
+                    let texts = app.screen().texts();
+                    return Err(format!("{}: {e}; {texts:?}", scenario.name));
+                }
+            }
+            Step::Frames(count) => {
+                for _ in 0..count {
+                    app.wait(std::time::Duration::from_millis(16)).unwrap();
+                    let last = scrolled(app.screen()).and_then(|s| {
+                        let p: Vec<f32> = s.split(' ').filter_map(|x| x.parse().ok()).collect();
+                        Some((*p.get(1)?, *p.get(3)?))
+                    });
+                    frames.push((done, last));
+                }
+            }
+        }
+    }
+    app.press("id:read").unwrap();
+    let read: f32 = app
+        .screen()
+        .texts()
+        .iter()
+        .find_map(|t| t.trim().strip_prefix("Offset ")?.parse().ok())
+        .expect("the offset reads");
+    let log: Vec<(f32, f32)> = app
+        .screen()
+        .texts()
+        .iter()
+        .find_map(|t| t.trim().strip_prefix("Log "))
+        .unwrap_or("")
+        .split(';')
+        .filter_map(|e| {
+            let (y, h) = e.split_once('/')?;
+            Some((y.parse().ok()?, h.parse().ok()?))
         })
-        .expect("starts");
-        see(&mut app, "Mounted");
-        let mut frames = Vec::new();
-        match case {
-            0 => {}
-            1 => app.press("id:go").unwrap(),
-            2 | 4 => {
-                frames.extend(sample(&mut app, 3));
-                app.press("id:rows").unwrap();
-            }
-            5 => {
-                frames.extend(sample(&mut app, 3));
-                app.press("id:call").unwrap();
-                frames.extend(sample(&mut app, 3));
-                app.press("id:rows").unwrap();
-            }
-            _ => {
-                app.press("id:call").unwrap();
-                frames.extend(sample(&mut app, 3));
-                app.press("id:rows").unwrap();
-            }
-        }
-        frames.extend(sample(&mut app, 30));
-        let read = read_offset(&mut app);
-        let expected = if case == 4 { 800.0 } else { 40.0 };
-        let full = frames
+        .collect();
+    let name = scenario.name;
+    let full = log.iter().map(|(_, h)| *h).fold(0.0_f32, f32::max);
+    let mut failures = Vec::new();
+    if (read - scenario.expected).abs() >= 0.001 {
+        failures.push(format!(
+            "{name}: the offset reads {read}, not {}",
+            scenario.expected
+        ));
+    }
+    // Once a report shows the offset with all the rows, no report moves it.
+    if let Some(at) = log
+        .iter()
+        .position(|(y, h)| *h == full && (y - scenario.expected).abs() < 0.001)
+        && let Some(moved) = log[at..]
             .iter()
-            .flatten()
-            .map(|(_, h)| *h)
-            .fold(0.0_f32, f32::max);
-        let record: Vec<String> = frames
-            .iter()
-            .map(|f| match f {
-                Some((y, h)) => format!("{y}/{h}"),
-                None => "-".to_string(),
-            })
-            .collect();
-        if full <= 400.0 {
+            .find(|(y, _)| (y - scenario.expected).abs() >= 0.001)
+    {
+        failures.push(format!(
+            "{name}: a report moves it to {} after it showed it: {log:?}",
+            moved.0
+        ));
+    }
+    // After the last step, no frame with all the rows shows another offset.
+    let last = scenario.steps.len() - 1;
+    for (i, frame) in frames
+        .iter()
+        .enumerate()
+        .filter(|(_, (done, _))| *done == last)
+    {
+        if let (_, Some((y, h))) = frame
+            && *h == full
+            && (y - scenario.expected).abs() >= 0.001
+        {
             failures.push(format!(
-                "case {case}: the rows do not fill the view: {record:?}"
+                "{name}: frame {i} with all the rows shows {y}: {log:?}"
             ));
-        }
-        if (read - expected).abs() >= 0.5 {
-            failures.push(format!(
-                "case {case}: the offset reads {expected}, got {read}"
-            ));
-        }
-        for (i, f) in frames.iter().enumerate() {
-            let Some((y, h)) = f else { continue };
-            if *h == full && (y - expected).abs() >= 0.5 {
-                failures.push(format!(
-                    "case {case}: frame {i} with all rows shows {y}, not {expected}"
-                ));
-                break;
-            }
+            break;
         }
     }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// A `set_scroll_offset` the view cannot place yet (no layout, no rows, a closed view)
+/// waits for the first layout of the rows and lands there, whatever the view
+/// does meanwhile (resize, new rows with a resize, a re-wrap); a target past
+/// the rows is clamped to their end once and gone; a newer call, a navigation
+/// and the user's own scroll replace it; a call on rows that are laid out
+/// scrolls at once and keeps nothing.
+#[test]
+fn a_scroll_offset_the_view_cannot_place_waits_for_the_first_layout_of_its_rows() {
+    use Step::*;
+    let empty = |call| OffsetProps {
+        rows: false,
+        height: 400.0,
+        call,
+    };
+    let scenarios = [
+        // Rows at mount: placed as soon as laid out, as before.
+        Scenario {
+            name: "call at mount, rows at mount",
+            props: OffsetProps {
+                rows: true,
+                height: 400.0,
+                call: Some(40.0),
+            },
+            steps: &[Frames(30)],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "call at mount, rows later",
+            props: empty(Some(40.0)),
+            steps: &[Frames(3), Press("rows"), Frames(30)],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "call past the rows, clamped once, rows grow after",
+            props: empty(Some(100_000.0)),
+            steps: &[
+                Frames(3),
+                Press("rows"),
+                Frames(10),
+                Press("grow"),
+                Frames(30),
+            ],
+            expected: 800.0,
+        },
+        Scenario {
+            name: "a newer call replaces the waiting one",
+            props: empty(Some(100_000.0)),
+            steps: &[
+                Frames(3),
+                Press("c40"),
+                Frames(3),
+                Press("rows"),
+                Frames(30),
+            ],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "call on rows laid out keeps nothing: user scroll stays when rows grow",
+            props: OffsetProps {
+                rows: true,
+                height: 400.0,
+                call: Some(40.0),
+            },
+            steps: &[
+                Frames(10),
+                Press("cbig"),
+                Frames(5),
+                Drag(-300.0),
+                Frames(5),
+                Press("grow"),
+                Frames(30),
+            ],
+            expected: 500.0,
+        },
+        Scenario {
+            name: "view resized between the call and the rows",
+            props: empty(Some(600.0)),
+            steps: &[
+                Frames(3),
+                Press("shrink"),
+                Frames(3),
+                Press("rows"),
+                Frames(30),
+            ],
+            expected: 600.0,
+        },
+        Scenario {
+            name: "rows and resize in one batch",
+            props: OffsetProps {
+                rows: false,
+                height: 700.0,
+                call: Some(600.0),
+            },
+            steps: &[Frames(3), Press("both"), Frames(30)],
+            expected: 600.0,
+        },
+        Scenario {
+            name: "closed view, opened later",
+            props: OffsetProps {
+                rows: true,
+                height: 0.0,
+                call: Some(40.0),
+            },
+            steps: &[Frames(3), Press("open"), Frames(30)],
+            expected: 40.0,
+        },
+        Scenario {
+            name: "navigation after the call, its hunk gone before the layout",
+            props: OffsetProps {
+                rows: true,
+                height: 0.0,
+                call: Some(100_000.0),
+            },
+            steps: &[
+                Frames(3),
+                Press("hunk"),
+                Frames(3),
+                Press("fewer"),
+                Frames(3),
+                Press("open"),
+                Frames(30),
+            ],
+            expected: 0.0,
+        },
+        Scenario {
+            name: "a fraction of a point",
+            props: empty(Some(0.375)),
+            steps: &[Frames(3), Press("rows"), Frames(30)],
+            expected: 0.375,
+        },
+    ];
+    let failures: Vec<String> = scenarios
+        .iter()
+        .filter_map(|s| run_offset_scenario(s).err())
+        .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
