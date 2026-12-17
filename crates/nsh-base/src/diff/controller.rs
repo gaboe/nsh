@@ -1421,6 +1421,8 @@ pub(crate) struct Dv {
     /// A jump the ref asked for before the first layout, made once the
     /// view has a size and its rows their wrapped heights.
     pending_jump: Rc<RefCell<Option<Jump>>>,
+    /// An offset kept until the rows reach it (see `PendingOffset`).
+    pub(crate) pending_offset: Rc<RefCell<Option<PendingOffset>>>,
 }
 
 /// Where the ref asked to scroll before the first layout.
@@ -1430,6 +1432,17 @@ enum Jump {
     Hunk(usize),
     /// A line of a side's text (`revealLine`), and where it goes.
     Line(DiffSide, usize, ScrollAlignment),
+}
+
+/// A `set_scroll_offset` target past the rows there were when it was asked
+/// for. It waits while the rows still change, and the first layout that
+/// reaches it applies it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PendingOffset {
+    /// The offset asked for, in the content's coordinates (with the inset).
+    pub(crate) y: Points,
+    /// The rows' revision when the target was last checked.
+    pub(crate) rev: u64,
 }
 
 impl Dv {
@@ -1467,6 +1480,7 @@ impl Dv {
             nav: Rc::default(),
             rows_window: Default::default(),
             pending_jump: Rc::default(),
+            pending_offset: Rc::default(),
         };
         // Before the texts: with the built-in highlighting off they are
         // never parsed.
@@ -1920,7 +1934,7 @@ impl Dv {
     }
 
     /// The view has a height to scroll in.
-    fn laid_out(&self) -> bool {
+    pub(crate) fn laid_out(&self) -> bool {
         self.viewport.get_untracked().height > Points::ZERO
     }
 

@@ -173,7 +173,7 @@ changes have no rows) as `Bounds` across the viewport. `onHunkBoundsChange` repo
 recompute it) and emits when the list differs from the one reported last: a change can move while the rows keep
 their height (one changed line becoming another), which `onScroll`'s values cannot show. `setScrollOffset` sets
 `scroll_y` and scrolls the view without an animation, clamped to the rows, for a thumb that follows the pointer
-(`goToHunk` and `scrollToFile`, discrete jumps, animate).
+(`goToHunk` and `scrollToFile`, discrete jumps, animate). A target past the rows is kept in `pending_offset` while the rows still change: the first layout that reaches it applies it, and when the rows stop short of it the clamp stands (`offset_pending`, from `report_scroll`).
 
 **Lines in view.** `visibleRange()` and `onVisibleRangeChange` give the lines of each side in the viewport, for an
 app that decorates only those (a decoration per token of a long file, both sides, is a list too long to cross to the
