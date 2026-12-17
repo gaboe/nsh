@@ -535,8 +535,10 @@ impl DiffViewApi {
     /// end of the rows, at the first layout of its rows; nothing waits after
     /// that. A later call, `go_to_hunk` or `scroll_to_file`, or the user
     /// scrolling, drops a waiting offset; a resize or a re-wrap does not. A
-    /// view with laid-out rows scrolls at once and keeps nothing; rows set in
-    /// the same batch as the call are not the view's rows yet.
+    /// view with laid-out rows scrolls at once; an offset inside the rows is
+    /// all it does, one past their end is also kept, and applied when rows of
+    /// another height are laid out (a patch set in the same batch as the call,
+    /// rows loaded later).
     pub fn set_scroll_offset(&self, offset: Point<Points>) {
         self.dv.set_scroll_offset(offset.y);
     }
