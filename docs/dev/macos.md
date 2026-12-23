@@ -323,6 +323,10 @@ before each redirect and cancels one the grant does not allow, reporting it to t
   tenth of that by about 390 ms (at any speed) and within a point by about 600 ms. A view with `bounces: false` stops
   its glide at the edge, which ends it. Content that shrinks while the view glides or springs back can leave the motion
   to end past its new end: the frame that ends it asks for one more, which takes the offset back.
+- **Input that cuts an animated scroll ends it** (`scroll.rs`, `cut`). A mouse wheel step or a trackpad gesture that
+  cuts an animated scroll (a `scrollTo`, a key's, a reveal, a snap) sends that scroll's `onScrollEnd` where it cut
+  it, before it moves the view; the input's own `onScrollEnd` comes when it rests. A scroll command that cuts an
+  animated scroll sends none for the one it cut.
 - **One hop per commit.** The engine runs on its own thread; its sink queues each commit and wakes the main queue once
   (`DispatchQueue::main`), and the main thread applies every queued batch in order (`surface.rs`, `mount.rs`).
   While native animations or the platform's own (a scroll glide, a zoom) run, batches are spread over frames so a

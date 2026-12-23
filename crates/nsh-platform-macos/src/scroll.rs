@@ -1221,6 +1221,18 @@ fn interrupt(surface: &Rc<Surface>, view: &NshView) {
     }
 }
 
+/// [`interrupt`] for wheel or trackpad input. An animated scroll it cuts
+/// ends here, where it is, with the `onScrollEnd` it would have sent as it
+/// arrived: the app hears that it goes no further before the input moves
+/// the view. A scroll command that cuts one says nothing of it.
+fn cut(surface: &Rc<Surface>, view: &NshView) {
+    let ends = matches!(phase(view), Phase::Animate { end: true, .. });
+    interrupt(surface, view);
+    if ends {
+        emit(surface, view, EventKind::ScrollEnd);
+    }
+}
+
 /// A trackpad event at `time` (ms, on the display link's clock) put the
 /// offset at `pos`: shown from the next frame on ([`Resampled`]).
 fn feed(surface: &Rc<Surface>, view: &NshView, to: Offset, time: f64) {
@@ -3887,7 +3899,7 @@ pub(crate) fn wheel_begin(surface: &Rc<Surface>, view: &NshView) {
     if !enabled(view) {
         return;
     }
-    interrupt(surface, view);
+    cut(surface, view);
     let cleared = view.state_mut().scroll.as_mut().is_some_and(|s| {
         let cleared = !s.live.refreshing && std::mem::take(&mut s.live.dismissing);
         if cleared {
@@ -3952,7 +3964,7 @@ pub(crate) fn wheel(
             ..
         } => (gesture, total, raw, Some(glide)),
         _ => {
-            interrupt(surface, view);
+            cut(surface, view);
             (false, 0.0, current(view), None)
         }
     };
