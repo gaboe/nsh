@@ -3471,6 +3471,39 @@ fn a_card_fully_below_the_line_changing_does_not_start_the_500_ms_again() {
 }
 
 #[test]
+fn an_app_around_the_view_hears_the_wheel_over_it() {
+    #[component]
+    fn Around() -> impl IntoElement {
+        let wheels = signal(0);
+        view()
+            .on_wheel(move |_: &nsh_core::WheelEvent| wheels.update(|n| *n += 1))
+            .child(text(move || format!("Wheels {}", wheels.get())))
+            .child(
+                view().w(px(800.0)).h(px(200.0)).child(
+                    diff_view()
+                        .test_id("diff")
+                        .patch(long_patch(300, &[]))
+                        .size_full(),
+                ),
+            )
+    }
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Around>());
+    config.environment.os = Os::MacOs;
+    config.environment.idiom = Idiom::Desktop;
+    let mut app = Headless::start(config).expect("the engine starts");
+    see(&mut app, "c5");
+    let before = y_of(&app, "c5").unwrap();
+    app.wheel("id:diff", point(px(0.0), px(40.0))).unwrap();
+    see(&mut app, "Wheels 1");
+    // It only observes the wheel: the diff scrolls.
+    let after = y_of(&app, "c5").expect("the line shows");
+    assert!(
+        (before - after - 40.0).abs() < 1.5,
+        "from {before} to {after}"
+    );
+}
+
+#[test]
 fn the_wheel_ends_the_aim_at_a_line() {
     // The headless platform ends an animation at once, so the wheel comes
     // with the aim on (80 ms after the reveal), not during an animation.

@@ -80,7 +80,7 @@ impl Column {
 pub(crate) fn render(dv: Dv) -> impl IntoElement {
     let props = dv.props;
     let (scroll_dv, layout_dv) = (dv.clone(), dv.clone());
-    let (start_dv, wheel_dv) = (dv.clone(), dv.clone());
+    let start_dv = dv.clone();
     let height = {
         let dv = dv.clone();
         move || dv.rows_height()
@@ -99,8 +99,10 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
         .line_height(move || {
             nsh_core::LineHeight::from(crate::terminal::row_height(props.line_height.get()))
         })
+        // No wheel listener: only the nearest one hears a wheel, and it would take it
+        // from the app's own around the view. The offset a wheel moves ends the
+        // navigation (`Dv::scrolled_to`).
         .on_scroll_drag_start(move |_: &Point<Points>| start_dv.user_scrolled())
-        .on_wheel(move |_: &WheelEvent| wheel_dv.user_scrolled())
         .on_scroll(move |e: &ScrollEvent| {
             let y = e.offset.y;
             scroll_dv.content_scroll_y.set(y);

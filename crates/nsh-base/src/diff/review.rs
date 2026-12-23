@@ -886,10 +886,10 @@ impl Dv {
         }
     }
 
-    /// The user scrolls the view (a drag, a touchpad, the wheel): the
-    /// navigation aims no more, it would pull against the hand. It ends when
-    /// the view reports another offset (`scrolled_to`): a wheel that moves
-    /// nothing (at the end of the rows) keeps the selected change.
+    /// The user drags the view: the navigation aims no more, it would pull
+    /// against the hand. It ends when the view reports another offset
+    /// (`scrolled_to`), which a wheel does too: one that moves nothing (at
+    /// the end of the rows) keeps the selected change.
     pub(crate) fn user_scrolled(&self) {
         self.end_aim();
     }
