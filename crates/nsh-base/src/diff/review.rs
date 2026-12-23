@@ -136,6 +136,10 @@ pub(crate) struct Nav {
     /// The offset the view last reported (or was set to): a report of the
     /// same offset is no movement of the view.
     seen: Points,
+    /// Where an animated jump aimed that this one replaced on its way: the
+    /// platform may have finished it before this one's scroll came, and its
+    /// end arrives after this one started.
+    replaced: Option<Points>,
 }
 
 impl Nav {
@@ -766,7 +770,7 @@ impl Dv {
             // the rows are. An animation on its way aims at the new place as
             // one: an instant scroll would cut it short.
             Some(offset) if (offset - on.y).abs() >= px(0.5) => {
-                self.aim_at(on.target, offset, on.animated && !on.reached);
+                self.aim_at(on.target, offset, on.animated && !on.reached, on.replaced);
             }
             Some(_) => {}
             // A target that is gone (its change collapsed, an inset
@@ -824,8 +828,13 @@ impl Dv {
         let offset = self.target_offset(target)?;
         // A scroll ends the user's drag or glide.
         self.gesture.set(false);
+        let replaced = self
+            .nav
+            .get()
+            .filter(|on| animated && on.animated && !on.reached)
+            .map(|on| on.y);
         self.end_nav();
-        self.aim_at(target, offset, animated);
+        self.aim_at(target, offset, animated, replaced);
         Some(offset)
     }
 
@@ -833,7 +842,7 @@ impl Dv {
     /// keeps what it holds (the same target, its rows moved). The 500 ms
     /// start when the view gets on it; a change that moves the rows starts
     /// them again itself (`place_reported_after_render`).
-    fn aim_at(&self, target: Target, offset: Points, animated: bool) {
+    fn aim_at(&self, target: Target, offset: Points, animated: bool, replaced: Option<Points>) {
         let was_reached = self.nav.get().is_some_and(|nav| nav.reached);
         let at = self.content_scroll_y.get_untracked();
         // A target the view was on stays reached when only its place under
@@ -848,6 +857,7 @@ impl Dv {
             animated,
             aim: true,
             seen: at,
+            replaced,
         }));
         // Without an animation the rows in view follow now; the scroll view
         // reports the offset back.
@@ -908,17 +918,26 @@ impl Dv {
 
     /// The view came to rest at `y`. An animated jump that rests elsewhere
     /// than its target was cut (the user's wheel): it goes nowhere any more,
-    /// and the next change counts from the view where it is. A drag or glide
+    /// and the next change counts from the view where it is. Unless `y` is
+    /// where the jump it replaced aimed: that one's end, late. A drag or glide
     /// of the user is over: what `rows_moved` held back comes now, unless
     /// the user left the place (`scrolled_to` ended the navigation then).
     pub(crate) fn scroll_ended(&self, y: Points) {
         let dragged = self.gesture.replace(false);
-        let cut = self
+        let short = self
             .nav
             .get()
-            .is_some_and(|nav| nav.animated && !nav.reached && (nav.y - y).abs() >= px(1.0));
-        if cut {
-            self.end_nav();
+            .filter(|nav| nav.animated && !nav.reached && (nav.y - y).abs() >= px(1.0));
+        if let Some(mut nav) = short {
+            if nav
+                .replaced
+                .take()
+                .is_some_and(|was| (was - y).abs() < px(1.0))
+            {
+                self.nav.set(Some(nav));
+            } else {
+                self.end_nav();
+            }
         } else if dragged {
             self.rows_moved(None);
             self.aim_waits_for_quiet();
@@ -1085,6 +1104,7 @@ impl Dv {
                 animated: false,
                 aim: true,
                 seen: y,
+                replaced: None,
             }));
         } else if self.nav.get().is_some() {
             self.end_nav();

@@ -3165,6 +3165,29 @@ fn a_wheel_that_cuts_the_jump_to_a_change_drops_the_change_it_did_not_reach() {
 }
 
 #[test]
+fn the_end_of_a_jump_that_arrives_after_the_next_one_started_keeps_the_next_one() {
+    let mut app = start(long_patch_view(3000, &[100, 200, 300], vec![]));
+    see(&mut app, "c5");
+    app.hold_animated_scrolls();
+    let asked = watch_scrolls(&mut app);
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(0)");
+    let first = match asked.lock().unwrap().1[..] {
+        [Asked::To { y, .. }] => y,
+        ref asked => panic!("one scroll to the first change: {asked:?}"),
+    };
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(1)");
+    // The platform finished the first jump before the second one's command
+    // came: the view is at the first change and says it came to rest there.
+    // (The wheel is what brings the headless view there.)
+    app.wheel("id:diff", point(px(0.0), px(first))).unwrap();
+    settle(&mut app);
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(2)");
+}
+
+#[test]
 fn a_card_that_grows_after_a_jump_to_the_last_change_keeps_the_change_in_view() {
     let mut app = start(long_patch_view(
         3000,
