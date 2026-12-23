@@ -3756,6 +3756,16 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command) 
         };
         (clamp(target, lims), animated)
     };
+    // A drag or a glide of the user that has not sent its `onScrollEnd`:
+    // this scroll ends it.
+    let users_scroll = matches!(
+        phase(view),
+        Phase::Thumb { .. }
+            | Phase::Wheel { gesture: true, .. }
+            | Phase::AwaitMomentum { .. }
+            | Phase::Coast { .. }
+            | Phase::Animate { momentum: true, .. }
+    );
     // Before the scroll counts as applied: the end of a glide tells where
     // that one was.
     interrupt(surface, view);
@@ -3768,10 +3778,12 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command) 
         report(surface, view);
     } else {
         // A programmatic scroll ends with `onScrollEnd` whether it animates
-        // or not, when the offset changed.
+        // or not, when the offset changed or it ended the user's scroll.
         let moved = current(view) != target;
         if moved {
             shown_at_with(surface, view, target, false);
+        }
+        if moved || users_scroll {
             emit(surface, view, EventKind::ScrollEnd);
         }
         report(surface, view);
