@@ -326,7 +326,8 @@ before each redirect and cancels one the grant does not allow, reporting it to t
 - **Input that cuts an animated scroll ends it** (`scroll.rs`, `cut`). A mouse wheel step or a trackpad gesture that
   cuts an animated scroll (a `scrollTo`, a key's, a reveal, a snap) sends that scroll's `onScrollEnd` where it cut
   it, before it moves the view; the input's own `onScrollEnd` comes when it rests. A scroll command that cuts an
-  animated scroll sends none for the one it cut.
+  animated scroll sends none for the one it cut. One that ends the user's drag or glide (the scroll bar's thumb, a
+  trackpad gesture or its momentum) sends `onScrollEnd` though it moves nothing.
 - **One hop per commit.** The engine runs on its own thread; its sink queues each commit and wakes the main queue once
   (`DispatchQueue::main`), and the main thread applies every queued batch in order (`surface.rs`, `mount.rs`).
   While native animations or the platform's own (a scroll glide, a zoom) run, batches are spread over frames so a

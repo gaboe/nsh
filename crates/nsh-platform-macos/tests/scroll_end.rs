@@ -1,5 +1,6 @@
 //! `onScrollEnd` for what cuts a scroll: wheel or trackpad input ends the
-//! animated scroll it cuts where it cut it. The view is in no
+//! animated scroll it cuts where it cut it, and a scroll command that ends
+//! the user's drag says so though it moves nothing. The view is in no
 //! window (nothing opens): the events go to it directly, and its frames
 //! run on the surface's timer. AppKit views live on the main thread, so
 //! this test runs without libtest's harness.
@@ -15,6 +16,7 @@ fn main() {}
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{
+        cell::Cell,
         rc::Rc,
         sync::Mutex,
         time::{Duration, Instant},
@@ -24,7 +26,10 @@ mod macos {
     use nsh_platform_macos::{
         AppOptions, AppView,
         objc2::{MainThreadMarker, rc::Retained},
-        objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen, NSView},
+        objc2_app_kit::{
+            NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags,
+            NSEventType, NSScreen, NSView,
+        },
         objc2_foundation::{NSDate, NSPoint, NSProcessInfo, NSRunLoop},
     };
     use objc2_core_foundation::CGPoint;
@@ -89,6 +94,7 @@ mod macos {
     struct Rig {
         mtm: MainThreadMarker,
         app: Rc<AppView>,
+        sent: Cell<isize>,
     }
 
     impl Rig {
@@ -151,6 +157,28 @@ mod macos {
             self.hit()
                 .scrollWheel(&NSEvent::eventWithCGEvent(&event).unwrap());
         }
+
+        /// A press or a release of the left button at `(x, y)`, to `view`.
+        fn mouse(&self, view: &NSView, kind: NSEventType, x: f64, y: f64) {
+            self.sent.set(self.sent.get() + 1);
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                NSPoint::new(x, y),
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                0,
+                None,
+                self.sent.get(),
+                1,
+                1.0,
+            )
+            .unwrap();
+            if kind == NSEventType::LeftMouseDown {
+                view.mouseDown(&event);
+            } else {
+                view.mouseUp(&event);
+            }
+        }
     }
 
     fn ends() -> Vec<f32> {
@@ -212,6 +240,68 @@ mod macos {
         assert_eq!(ends(), [1000.0], "the command's own end alone");
     }
 
+    fn a_scroll_to_where_it_is_ends_a_trackpad_gesture(rig: &Rig) {
+        for animated in [false, true] {
+            // Fingers down and moving.
+            rig.rest_at(0.0);
+            rig.wheel(0, Some(1));
+            rig.wheel(30, Some(2));
+            pump(60);
+            rig.ask(None, animated);
+            pump(400);
+            assert_eq!(ends().len(), 1, "fingers down, animated {animated}");
+            rig.wheel(0, Some(4));
+            pump(400);
+            assert_eq!(ends().len(), 1, "after the lift, animated {animated}");
+
+            // Fingers lifted, the system's momentum not there yet.
+            rig.rest_at(0.0);
+            rig.wheel(0, Some(1));
+            rig.wheel(30, Some(2));
+            pump(60);
+            rig.wheel(0, Some(4));
+            rig.ask(None, animated);
+            pump(400);
+            assert_eq!(ends().len(), 1, "fingers lifted, animated {animated}");
+        }
+    }
+
+    fn a_scroll_to_where_it_is_ends_a_thumb_drag(rig: &Rig) {
+        for animated in [false, true] {
+            rig.rest_at(0.0);
+            // A scroll shows the indicator; the thumb is at the top of the
+            // right edge.
+            rig.rest_at(10.0);
+            rig.ask(Some(0.0), false);
+            until("the top", || *AT.lock().unwrap() < 0.5);
+            pump(20);
+            HEARD.lock().unwrap().clear();
+            let (x, y) = (f64::from(SIZE.0) - 5.0, f64::from(SIZE.1) - 8.0);
+            let view = rig
+                .app
+                .view()
+                .hitTest(NSPoint::new(x, y))
+                .expect("a view under the thumb");
+            rig.mouse(&view, NSEventType::LeftMouseDown, x, y);
+            until("the grabbed thumb", || {
+                HEARD.lock().unwrap().contains(&Heard::DragStart)
+            });
+            rig.ask(None, animated);
+            pump(100);
+            assert_eq!(ends().len(), 1, "a held thumb, animated {animated}");
+            rig.mouse(&view, NSEventType::LeftMouseUp, x, y);
+            pump(400);
+            assert_eq!(ends().len(), 1, "the thumb let go, animated {animated}");
+        }
+    }
+
+    fn a_scroll_to_where_it_rests_says_nothing(rig: &Rig) {
+        rig.rest_at(100.0);
+        rig.ask(None, false);
+        pump(100);
+        assert_eq!(ends(), [0.0; 0]);
+    }
+
     pub(super) fn run() {
         let mtm = MainThreadMarker::new().expect("the main thread");
         NSApplication::sharedApplication(mtm)
@@ -224,13 +314,17 @@ mod macos {
             },
         );
         app.load(Root::of::<List>().into());
-        let rig = Rig { mtm, app };
+        let rig = Rig {
+            mtm,
+            app,
+            sent: Cell::new(0),
+        };
         rig.ask(Some(100.0), false);
         until("the first mount", || {
             (*AT.lock().unwrap() - 100.0).abs() < 0.5
         });
         type Case = fn(&Rig);
-        let cases: [(&str, Case); 3] = [
+        let cases: [(&str, Case); 6] = [
             (
                 "a_wheel_step_ends_the_animation_it_cuts",
                 a_wheel_step_ends_the_animation_it_cuts,
@@ -242,6 +336,18 @@ mod macos {
             (
                 "a_scroll_command_ends_no_animation_it_cuts",
                 a_scroll_command_ends_no_animation_it_cuts,
+            ),
+            (
+                "a_scroll_to_where_it_is_ends_a_trackpad_gesture",
+                a_scroll_to_where_it_is_ends_a_trackpad_gesture,
+            ),
+            (
+                "a_scroll_to_where_it_is_ends_a_thumb_drag",
+                a_scroll_to_where_it_is_ends_a_thumb_drag,
+            ),
+            (
+                "a_scroll_to_where_it_rests_says_nothing",
+                a_scroll_to_where_it_rests_says_nothing,
             ),
         ];
         let failed: Vec<&str> = cases
