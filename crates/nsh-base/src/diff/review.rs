@@ -743,8 +743,10 @@ impl Dv {
                 self.nav.set(Some(*on));
             }
         }
-        // The aim ended: the rows moved, the view stays with its content.
-        let Some(on) = nav.filter(|on| on.aim) else {
+        // The aim ended: the rows moved, the view stays with its content. A view
+        // that is at the end of the rows stays at the end: a card there grows into
+        // view, not below it.
+        let Some(on) = nav.filter(|on| on.aim || (on.reached && on.target == Target::End)) else {
             return;
         };
         let target = (on.inset_top == self.content_inset_untracked().top)
