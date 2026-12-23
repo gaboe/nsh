@@ -3165,6 +3165,30 @@ fn a_wheel_that_cuts_the_jump_to_a_change_drops_the_change_it_did_not_reach() {
 }
 
 #[test]
+fn a_card_that_grows_after_a_jump_to_the_last_change_keeps_the_change_in_view() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[2997],
+        vec![annotation("grow@40", DiffSide::New, 2990)],
+    ));
+    see(&mut app, "c5");
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(0)");
+    see(&mut app, "Note grow");
+    // Longer than the aim lasts.
+    settle(&mut app);
+    settle(&mut app);
+    let before = y_of(&app, "d2997").expect("the change shows");
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let after = y_of(&app, "d2997").expect("the change shows");
+    assert!(
+        (after - before).abs() < 1.5,
+        "the change was at {before}, is at {after} after the card above it grew"
+    );
+}
+
+#[test]
 fn a_card_keeps_what_was_typed_in_it_after_it_scrolls_far_away() {
     let mut app = start(long_patch_view(
         3000,
