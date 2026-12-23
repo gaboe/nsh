@@ -132,7 +132,9 @@ fn hunks_text(hunks: &[DiffHunk]) -> String {
 
 /// An annotation drawn as `Note <name>` for the id `<name>`; `<name>@<height>`
 /// is that many points tall, and `composer@…` holds an input.
-fn note(a: &DiffAnnotation) -> impl IntoElement + use<> {
+/// `grow<name>@<height>` is `grown` taller than that, which the app's
+/// `grow` button raises: an annotation that measured and changes height.
+fn note(a: &DiffAnnotation, grown: Signal<Points>) -> impl IntoElement + use<> {
     let id = a.id.to_string();
     let (name, height) = match id.split_once('@') {
         Some((name, height)) => (name.to_string(), height.parse::<f32>().ok()),
@@ -140,7 +142,11 @@ fn note(a: &DiffAnnotation) -> impl IntoElement + use<> {
     };
     let mut el = view().child(text(format!("Note {name}")));
     if let Some(height) = height {
-        el = el.h(px(height));
+        el = if name.starts_with("grow") {
+            el.h(move || Length::from(px(height) + grown.get()))
+        } else {
+            el.h(px(height))
+        };
     }
     if name == "late" {
         // Its content comes after the card is made, as an app's JS function
@@ -209,6 +215,7 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
         .cloned()
         .collect();
     let every = props.annotations.clone();
+    let grown = signal(px(0.0));
     let every_with_reveal = props.annotations.clone();
     let height = signal(px(400.0));
     let padding = signal(px(0.0));
@@ -244,7 +251,7 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
             pressed.set(format!("{:?} {}", l.side, l.line))
         })
         .annotations(move || annotations.get())
-        .render_annotation(note)
+        .render_annotation(move |a: &DiffAnnotation| note(a, grown))
         .on_file_toggle(move |f: &DiffFile| toggled.set(format!("{} {}", f.index, f.collapsed)))
         .on_scroll(move |e: &DiffViewEvent| {
             if let DiffViewEvent::Scroll(offset, content, size) = e {
@@ -493,6 +500,11 @@ fn Harness(props: HarnessProps) -> impl IntoElement {
                             ),
                         )
                     }),
+                ))
+                .child(button("grow", Box::new(move |_| grown.set(px(100.0)))))
+                .child(button(
+                    "scroll-500",
+                    Box::new(|a| a.set_scroll_offset(point(px(0.0), px(500.0)))),
                 ))
                 .child(button("grow-card", Box::new(|_| GROWN.set(true))))
                 .child(button(
@@ -2996,6 +3008,82 @@ fn a_drag_is_not_cut_by_the_rows_following_annotations_that_show_above_the_view(
 }
 
 #[test]
+fn a_measured_annotation_above_the_view_that_grows_keeps_the_row_at_the_top() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[],
+        vec![annotation("grow@40", DiffSide::New, 15)],
+    ));
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    app.press("id:scroll-500").unwrap();
+    settle(&mut app);
+    // The annotation measured and stays made, above the rows in view.
+    assert_eq!(count(&app, "Note grow"), 1);
+    let (row, y) = first_row(&app);
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let now = y_of(&app, &row).expect("the row stays in view");
+    assert!(
+        (now - y).abs() < 1.5,
+        "{row} was at {y}, is at {now} after the annotation above it grew"
+    );
+}
+
+#[test]
+fn a_measured_annotation_above_a_jump_target_that_grows_keeps_the_target_at_the_top() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[100],
+        vec![annotation("grow@40", DiffSide::New, 92)],
+    ));
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(0)");
+    settle(&mut app);
+    assert_eq!(count(&app, "Note grow"), 1);
+    let before = y_of(&app, "c99").or_else(|| y_of(&app, "d100")).unwrap();
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let after = y_of(&app, "c99").or_else(|| y_of(&app, "d100")).unwrap();
+    assert!(
+        (after - before).abs() < 1.5,
+        "the change was at {before}, is at {after} after the annotation above it grew"
+    );
+    assert!(after.abs() < 25.0, "the change is at the top, at {after}");
+}
+
+#[test]
+fn a_measured_annotation_at_the_end_that_grows_keeps_the_view_at_the_end() {
+    let mut app = start(long_patch_view(
+        3000,
+        &[],
+        vec![annotation("grow@40", DiffSide::New, 2990)],
+    ));
+    see(&mut app, "c5");
+    app.press("id:scroll-far").unwrap();
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    let (offset, content, viewport) = scrolled_numbers(&app);
+    assert!(
+        (offset + viewport - content).abs() < 1.0,
+        "{offset} of {content}"
+    );
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let (offset, content, viewport) = scrolled_numbers(&app);
+    assert!(
+        (offset + viewport - content).abs() < 1.0,
+        "scrolled {offset} of {content} after the annotation grew"
+    );
+    assert!(
+        y_of(&app, "c2999").is_some_and(|y| y < viewport),
+        "the last line shows"
+    );
+}
+
+#[test]
 fn a_card_keeps_what_was_typed_in_it_after_it_scrolls_far_away() {
     let mut app = start(long_patch_view(
         3000,
@@ -4171,7 +4259,11 @@ fn the_ground_of_selected_lines_is_under_their_text() {
     let position = |id| nodes.iter().position(|n| n.id == id).unwrap();
     let span = nodes
         .iter()
-        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.trim() == "line 9"))
+        .find(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.text.trim() == "line 9")
+        })
         .expect("the selected line is laid out");
     let line = nodes
         .iter()
@@ -4190,7 +4282,11 @@ fn the_ground_of_selected_lines_is_under_their_text() {
     // A line that is not selected has none.
     let other = nodes
         .iter()
-        .find(|n| n.text.as_ref().is_some_and(|t| t.text.text.trim() == "line 8"))
+        .find(|n| {
+            n.text
+                .as_ref()
+                .is_some_and(|t| t.text.text.trim() == "line 8")
+        })
         .expect("another line is laid out");
     assert!(
         !nodes
