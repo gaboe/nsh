@@ -103,7 +103,7 @@ pub(crate) fn render(dv: Dv) -> impl IntoElement {
         // from the app's own around the view. The offset a wheel moves ends the
         // navigation (`Dv::scrolled_to`).
         .on_scroll_drag_start(move |_: &Point<Points>| start_dv.user_scrolled())
-        .on_scroll_end(move |_: &Point<Points>| end_dv.scroll_ended())
+        .on_scroll_end(move |at: &Point<Points>| end_dv.scroll_ended(at.y))
         .on_scroll(move |e: &ScrollEvent| {
             let y = e.offset.y;
             scroll_dv.content_scroll_y.set(y);

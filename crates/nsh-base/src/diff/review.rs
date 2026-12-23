@@ -902,11 +902,20 @@ impl Dv {
         self.end_aim();
     }
 
-    /// The view came to rest. A drag or glide of the user is over: what
-    /// `rows_moved` held back comes now, unless the user left the place
-    /// (`scrolled_to` ended the navigation then).
-    pub(crate) fn scroll_ended(&self) {
-        if self.gesture.replace(false) {
+    /// The view came to rest at `y`. An animated jump that rests elsewhere
+    /// than its target was cut (the user's wheel): it goes nowhere any more,
+    /// and the next change counts from the view where it is. A drag or glide
+    /// of the user is over: what `rows_moved` held back comes now, unless
+    /// the user left the place (`scrolled_to` ended the navigation then).
+    pub(crate) fn scroll_ended(&self, y: Points) {
+        let dragged = self.gesture.replace(false);
+        let cut = self
+            .nav
+            .get()
+            .is_some_and(|nav| nav.animated && !nav.reached && (nav.y - y).abs() >= px(1.0));
+        if cut {
+            self.end_nav();
+        } else if dragged {
             self.rows_moved(None);
             self.aim_waits_for_quiet();
         }

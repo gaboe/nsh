@@ -3147,6 +3147,24 @@ fn a_finger_that_left_the_end_takes_no_correction_for_it_when_it_lifts() {
 }
 
 #[test]
+fn a_wheel_that_cuts_the_jump_to_a_change_drops_the_change_it_did_not_reach() {
+    let mut app = start(long_patch_view(3000, &[100, 200, 300], vec![]));
+    see(&mut app, "c5");
+    app.hold_animated_scrolls();
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(0)");
+    // On the way, the next one counts from the change the view goes to.
+    app.press("id:next").unwrap();
+    see(&mut app, "Hunk Some(1)");
+    app.wheel("id:diff", point(px(0.0), px(40.0))).unwrap();
+    settle(&mut app);
+    app.press("id:next").unwrap();
+    settle(&mut app);
+    // The first change below the top of the view.
+    assert_eq!(count(&app, "Hunk Some(0)"), 1, "a change was skipped");
+}
+
+#[test]
 fn a_card_keeps_what_was_typed_in_it_after_it_scrolls_far_away() {
     let mut app = start(long_patch_view(
         3000,

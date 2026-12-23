@@ -823,6 +823,14 @@ impl Headless {
         self.done()
     }
 
+    /// From now on an animated scroll the app asks for stays on its way:
+    /// the view does not move, as before the animation's first frame. A
+    /// [`Headless::wheel`] on that view cuts it, and the view comes to rest
+    /// where the wheel took it (`onScrollEnd`), as a platform's does.
+    pub fn hold_animated_scrolls(&mut self) {
+        self.screen.holds_animated_scrolls = true;
+    }
+
     /// The step `clock.pause()`: from now on only the test's explicit
     /// steps move the app's manual clock (`clock.runFor`,
     /// `clock.fastForward`, and gestures by the time they take). Other
@@ -3761,6 +3769,15 @@ impl Headless {
             self.engine.control().scroll(scroll, point(x, y), applied);
             self.animator
                 .scrolled(scroll, point(x, y), &mut self.screen);
+            if let Some(held) = self.screen.on_the_way.iter().position(|v| *v == scroll) {
+                self.screen.on_the_way.remove(held);
+                self.animator.scroll_ended(scroll, &mut self.screen);
+                self.send(
+                    scroll,
+                    EventKind::ScrollEnd,
+                    EventPayload::Scroll(point(x, y)),
+                );
+            }
         }
         self.display_frame();
         self.done()

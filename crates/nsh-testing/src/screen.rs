@@ -237,6 +237,11 @@ pub struct Screen {
     /// A JS responder holds the touches and keeps native drags from
     /// starting (`SetJsResponder`'s `block`).
     js_block: bool,
+    /// Animated scrolls stay on their way
+    /// ([`crate::Headless::hold_animated_scrolls`]).
+    pub(crate) holds_animated_scrolls: bool,
+    /// The scroll views whose held animated scroll is on its way.
+    pub(crate) on_the_way: Vec<NodeId>,
     /// The JS responder's grants since a drag looked (`SetJsResponder`'s
     /// `block`, in order).
     js_grants: Vec<bool>,
@@ -1266,7 +1271,13 @@ impl Screen {
                 self.focused = Some(id)
             }
             Command::Blur if id == ROOT || self.focused == Some(id) => self.focused = None,
-            Command::ScrollTo { x, y, .. } => {
+            Command::ScrollTo { x, y, animated } => {
+                // A new scroll takes the place of the one on its way.
+                self.on_the_way.retain(|view| *view != id);
+                if *animated && self.holds_animated_scrolls {
+                    self.on_the_way.push(id);
+                    return;
+                }
                 let end = self.scroll_end(id);
                 if let Some(scroll) = self.scroll_mut(id) {
                     if scroll.horizontal {
