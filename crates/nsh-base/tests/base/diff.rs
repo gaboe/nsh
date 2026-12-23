@@ -3084,6 +3084,69 @@ fn a_measured_annotation_at_the_end_that_grows_keeps_the_view_at_the_end() {
 }
 
 #[test]
+fn a_card_that_grows_under_a_held_finger_at_the_end_moves_the_view_only_after_it_lifts() {
+    // The headless platform has no scroll bar thumb to drag: a finger held
+    // down is the gesture it makes.
+    let mut app = start_on(
+        long_patch_view(3000, &[], vec![annotation("grow@40", DiffSide::New, 2990)]),
+        Os::Ios,
+        Idiom::Phone,
+    );
+    see(&mut app, "c5");
+    app.press("id:scroll-far").unwrap();
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    // It drags on past the end: the gesture is on, the view stays.
+    app.drag_and_hold("text:c2995", point(px(0.0), px(-40.0)), Default::default())
+        .unwrap();
+    let asked = watch_scrolls(&mut app);
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    let held = asked.lock().unwrap().1.clone();
+    assert!(
+        !held.iter().any(|a| matches!(a, Asked::To { .. })),
+        "the view was sent to an offset under the finger: {held:?}"
+    );
+    app.drop_held().unwrap();
+    settle(&mut app);
+    let (offset, content, viewport) = scrolled_numbers(&app);
+    assert!(
+        (offset + viewport - content).abs() < 1.0,
+        "scrolled {offset} of {content} after the finger lifted"
+    );
+}
+
+#[test]
+fn a_finger_that_left_the_end_takes_no_correction_for_it_when_it_lifts() {
+    let mut app = start_on(
+        long_patch_view(3000, &[], vec![annotation("grow@40", DiffSide::New, 2990)]),
+        Os::Ios,
+        Idiom::Phone,
+    );
+    see(&mut app, "c5");
+    app.press("id:scroll-far").unwrap();
+    see(&mut app, "Note grow");
+    settle(&mut app);
+    app.drag_and_hold("text:c2990", point(px(0.0), px(100.0)), Default::default())
+        .unwrap();
+    let asked = watch_scrolls(&mut app);
+    app.press("id:grow").unwrap();
+    settle(&mut app);
+    app.drop_held().unwrap();
+    settle(&mut app);
+    let asked = asked.lock().unwrap().1.clone();
+    assert!(
+        !asked.iter().any(|a| matches!(a, Asked::To { .. })),
+        "the view was sent back after the finger left the end: {asked:?}"
+    );
+    let (offset, content, viewport) = scrolled_numbers(&app);
+    assert!(
+        content - offset - viewport > 50.0,
+        "scrolled {offset} of {content}: the finger did not leave the end"
+    );
+}
+
+#[test]
 fn a_card_keeps_what_was_typed_in_it_after_it_scrolls_far_away() {
     let mut app = start(long_patch_view(
         3000,

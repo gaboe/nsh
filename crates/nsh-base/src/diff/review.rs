@@ -743,6 +743,11 @@ impl Dv {
                 self.nav.set(Some(*on));
             }
         }
+        // A scroll to an offset would end the user's drag or glide: it waits
+        // until the view is at rest (`scroll_ended`).
+        if self.gesture.get() {
+            return;
+        }
         // The aim ended: the rows moved, the view stays with its content. A view
         // that is at the end of the rows stays at the end: a card there grows into
         // view, not below it.
@@ -813,6 +818,8 @@ impl Dv {
     /// heights it held.
     pub(crate) fn scroll_to_target(&self, target: Target, animated: bool) -> Option<Points> {
         let offset = self.target_offset(target)?;
+        // A scroll ends the user's drag or glide.
+        self.gesture.set(false);
         self.end_nav();
         self.aim_at(target, offset, animated);
         Some(offset)
@@ -891,7 +898,18 @@ impl Dv {
     /// (`scrolled_to`), which a wheel does too: one that moves nothing (at
     /// the end of the rows) keeps the selected change.
     pub(crate) fn user_scrolled(&self) {
+        self.gesture.set(true);
         self.end_aim();
+    }
+
+    /// The view came to rest. A drag or glide of the user is over: what
+    /// `rows_moved` held back comes now, unless the user left the place
+    /// (`scrolled_to` ended the navigation then).
+    pub(crate) fn scroll_ended(&self) {
+        if self.gesture.replace(false) {
+            self.rows_moved(None);
+            self.aim_waits_for_quiet();
+        }
     }
 
     /// The view scrolled to `y`: whether it is on the target of the
@@ -1035,6 +1053,8 @@ impl Dv {
     pub(crate) fn set_scroll_offset(&self, y: Points) {
         // The last scroll asked for wins over a jump still waiting.
         self.drop_pending_jump();
+        // A scroll ends the user's drag or glide.
+        self.gesture.set(false);
         let end = self.scroll_range_end();
         let reached =
             (self.content_scroll_y.get_untracked() - y.clamp(Points::ZERO, end)).abs() < px(1.0);

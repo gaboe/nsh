@@ -1664,6 +1664,9 @@ pub(crate) struct Dv {
     /// Counts the times the aim waited for the rows to be quiet: the wait
     /// that ends it is the last one's.
     pub(crate) aim_quiet: Rc<Cell<u64>>,
+    /// The user drags, flings or glides the view: from the drag's start to
+    /// the view at rest.
+    pub(crate) gesture: Rc<Cell<bool>>,
     /// The rows made last.
     rows_window: crate::window::RowWindow,
     /// A jump the ref asked for before the first layout, made once the
@@ -1713,6 +1716,7 @@ impl Dv {
             hscroll_x: Rc::default(),
             nav: Rc::default(),
             aim_quiet: Rc::default(),
+            gesture: Rc::default(),
             rows_window: Default::default(),
             pending_jump: Rc::default(),
         };
