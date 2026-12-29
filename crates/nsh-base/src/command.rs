@@ -1076,6 +1076,7 @@ pub fn Command(props: CommandProps, cx: Scope<CommandEvent>) -> impl IntoElement
                         })
                         .auto_focus(props.auto_focus)
                         .auto_correct(false)
+                        .spell_check(false)
                         // A touch keyboard's return key chooses and keeps
                         // the field for the next query.
                         .submit_behavior(SubmitBehavior::Submit)
