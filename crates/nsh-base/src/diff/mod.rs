@@ -792,6 +792,18 @@ impl DiffViewApi {
     pub fn set_scroll_offset(&self, offset: Point<Points>) {
         self.dv.set_scroll_offset(offset.y);
     }
+
+    /// How far the text is scrolled sideways (0 at its start, and with
+    /// `softWrap`); split sides scroll together, so it is both's.
+    pub fn side_offset(&self) -> Points {
+        self.dv.side_offset()
+    }
+
+    /// Scrolls the text sideways to `x` (as far as it goes) at once; split
+    /// sides go together. Before the first layout there is nothing to scroll.
+    pub fn set_side_offset(&self, x: Points) {
+        self.dv.set_side_offset(x);
+    }
 }
 
 #[module]

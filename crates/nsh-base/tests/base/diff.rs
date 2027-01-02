@@ -5112,3 +5112,123 @@ fn the_ground_of_selected_lines_is_under_their_text() {
         "a line that is not selected has no ground"
     );
 }
+
+#[derive(Clone, PartialEq, Props)]
+struct SidewaysProps {
+    layout: DiffLayout,
+}
+
+/// A patch with a line far wider than its box, whose width the app changes,
+/// and buttons that jump sideways and read where the text is.
+#[component]
+fn Sideways(props: SidewaysProps) -> impl IntoElement {
+    let dv = component_ref::<DiffView>();
+    let width = signal(400.0_f32);
+    let layout = signal(props.layout);
+    let read = signal(String::from("-"));
+    let button = |id: &'static str, call: Box<dyn Fn(&DiffViewApi)>| {
+        view()
+            .test_id(id)
+            .w(px(20.0))
+            .h(px(20.0))
+            .on_press(move || {
+                if let Some(api) = dv.api::<DiffViewApi>() {
+                    call(&api);
+                }
+            })
+    };
+    let patch = format!(
+        "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,2 @@\n head\n+{}\n",
+        "x".repeat(300)
+    );
+    view()
+        .child(
+            view()
+                .test_id("diff")
+                .w(move || px(width.get()))
+                .h(px(200.0))
+                .child(
+                    diff_view()
+                        .patch(patch)
+                        .layout(layout)
+                        .component_ref(&dv)
+                        .size_full(),
+                ),
+        )
+        .child(text(move || format!("Side {}", read.get())))
+        .child(
+            view()
+                .flex_row()
+                .child(button(
+                    "read",
+                    Box::new(move |a| read.set(a.side_offset().0.to_string())),
+                ))
+                .child(button("to-50", Box::new(|a| a.set_side_offset(px(50.0)))))
+                .child(button(
+                    "to-end",
+                    Box::new(|a| a.set_side_offset(px(1_000_000.0))),
+                ))
+                .child(button("to-less", Box::new(|a| a.set_side_offset(px(-5.0)))))
+                .child(button("wide", Box::new(move |_| width.set(800.0))))
+                .child(button("narrow", Box::new(move |_| width.set(400.0))))
+                .child(button(
+                    "switch",
+                    Box::new(move |_| {
+                        layout.set(match layout.get_untracked() {
+                            DiffLayout::Split => DiffLayout::Unified,
+                            _ => DiffLayout::Split,
+                        })
+                    }),
+                )),
+        )
+}
+
+/// Presses `id`, then reads how far the text is scrolled sideways.
+fn side_after(app: &mut Headless, id: &str) -> f32 {
+    app.press(&format!("id:{id}")).unwrap();
+    app.wait(Duration::from_millis(200)).unwrap();
+    app.press("id:read").unwrap();
+    app.wait(Duration::from_millis(200)).unwrap();
+    app.screen()
+        .texts()
+        .iter()
+        .find_map(|t| t.trim().strip_prefix("Side ")?.parse().ok())
+        .expect("the offset shows")
+}
+
+#[test]
+fn the_ref_reads_and_sets_how_far_the_text_is_scrolled_sideways() {
+    for layout in [DiffLayout::Unified, DiffLayout::Split] {
+        let props = SidewaysProps { layout };
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(900.0), px(900.0)),
+            ..EngineConfig::new(nsh_testing::windowed_root_with::<Sideways>(move || {
+                props.clone()
+            }))
+        })
+        .expect("the engine starts");
+        see(&mut app, "head");
+        assert_eq!(side_after(&mut app, "read"), 0.0, "{layout:?}");
+        let head = "text:head >> nth=0";
+        app.wheel(head, point(px(24.0), Points::ZERO)).unwrap();
+        assert_eq!(side_after(&mut app, "read"), 24.0, "{layout:?}: a wheel");
+        app.scroll(head, px(30.0)).unwrap();
+        assert_eq!(side_after(&mut app, "read"), 54.0, "{layout:?}: a drag");
+        assert_eq!(side_after(&mut app, "to-50"), 50.0, "{layout:?}: a jump");
+        assert_eq!(
+            side_after(&mut app, "to-less"),
+            0.0,
+            "{layout:?}: before it"
+        );
+        let end = side_after(&mut app, "to-end");
+        assert!(end > 400.0, "{layout:?}: the room is the end, {end}");
+        let wider = side_after(&mut app, "wide");
+        assert!(wider < end, "{layout:?}: a wider view shortens it, {wider}");
+        assert_eq!(
+            side_after(&mut app, "narrow"),
+            wider,
+            "{layout:?}: it stays"
+        );
+        assert_eq!(side_after(&mut app, "switch"), 0.0, "{layout:?}: made anew");
+    }
+}

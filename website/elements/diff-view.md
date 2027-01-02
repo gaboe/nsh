@@ -417,6 +417,8 @@ size; the last one called wins, and `setScrollOffset` drops a waiting one.
 | `hunkBounds()` | `Promise<DiffHunkBounds[]>`: where each change is in the rows, in order ([An overview ruler](#an-overview-ruler)). |
 | `scrollOffset()` | `Promise<Point>`: how far the rows are scrolled (`x` is 0). |
 | `setScrollOffset(offset)` | Scrolls the rows to `offset.y` at once, as far as they go, as a thumb follows the pointer that drags it. |
+| `sideOffset()` | `Promise<number>`: how far the text is scrolled sideways; split sides scroll together. |
+| `setSideOffset(x)` | Scrolls the text sideways to `x` at once, as far as it goes. |
 | `visibleRange()` | `Promise<DiffVisibleRange>`: the lines of each side in view ([Decorating the lines in view](#decorating-the-lines-in-view)). |
 
 `nextHunk()` and `previousHunk()` go on from the change they went to while the view stays there, and otherwise from

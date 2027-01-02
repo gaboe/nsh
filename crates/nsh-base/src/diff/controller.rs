@@ -1658,7 +1658,7 @@ pub(crate) struct Dv {
     /// What the pointer is in, by row and part (gutter, text, the add
     /// control): it leaves one before or after it enters the next.
     pub(crate) hover_keys: Rc<RefCell<Vec<(usize, super::review::HoverPart)>>>,
-    /// The sides' horizontal scroll views (split): old, new.
+    /// The sides' horizontal scroll views: old, new (unified: new).
     pub(crate) hscroll: [ElementRef; 2],
     /// Where the sides scrolled to last, horizontally.
     pub(crate) hscroll_x: Rc<Cell<Points>>,

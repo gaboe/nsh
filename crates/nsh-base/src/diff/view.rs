@@ -571,16 +571,15 @@ fn content(dv: Dv, column: Column, rows: Memo<Vec<usize>>) -> impl IntoElement {
     };
     let lh = line_height(&dv);
     let (scrolled, laid_out) = (dv.clone(), dv.clone());
-    let mut el = scroll().horizontal().flex_1();
-    if let Some(side) = column.side() {
-        let index = match side {
-            DiffSide::Old => 0,
-            DiffSide::New => 1,
-        };
-        el = el
-            .element_ref(&dv.hscroll[index])
-            .on_scroll(move |e: &ScrollEvent| scrolled.side_scrolled(side, e.offset.x));
-    }
+    // A side made anew is at its start.
+    dv.hscroll_x.set(px(0.0));
+    // The unified column is the new side's view: it has no other to follow.
+    let index = usize::from(column != Column::Old);
+    let mut el = scroll()
+        .horizontal()
+        .flex_1()
+        .element_ref(&dv.hscroll[index])
+        .on_scroll(move |e: &ScrollEvent| scrolled.side_scrolled(column.side(), e.offset.x));
     // One side's box tells the width lines wrap at (the split sides are
     // as wide).
     if column != Column::Old {

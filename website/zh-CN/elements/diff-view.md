@@ -348,6 +348,8 @@ function Proposal(props: { file: string; current: string; proposed: string; onAp
 | `hunkBounds()` | `Promise<DiffHunkBounds[]>`：每处改动在行中的位置，按顺序（见[概览标尺](#an-overview-ruler)）。 |
 | `scrollOffset()` | `Promise<Point>`：行滚动了多远（`x` 为 0）。 |
 | `setScrollOffset(offset)` | 立即把行滚动到 `offset.y`（最多滚到行的末尾），就像拖动的滑块跟随指针那样。 |
+| `sideOffset()` | `Promise<number>`：文本横向滚动了多远；并排的两侧一起滚动。 |
+| `setSideOffset(x)` | 立即把文本横向滚动到 `x`（最多滚到末尾）。 |
 | `visibleRange()` | `Promise<DiffVisibleRange>`：每侧在视野中的行（见[只装饰视野中的行](#decorating-the-lines-in-view)）。 |
 
 视图停在上次跳转到的改动时，`nextHunk()` 和 `previousHunk()` 从那处改动继续，否则从视图顶部算起，所以靠近末尾、无法滚动到顶部的改动也会被数到。上一处和下一处改动的按钮，以及来自 `onStatsChange` 的统计数字：

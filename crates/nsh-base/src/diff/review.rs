@@ -1210,17 +1210,32 @@ impl Dv {
         })
     }
 
-    /// A split side scrolled sideways to `x`: the other follows.
-    pub(crate) fn side_scrolled(&self, side: DiffSide, x: Points) {
-        if !self.st.borrow().split || (x - self.hscroll_x.get()).abs() < px(0.5) {
+    /// A side scrolled sideways to `x`: of split sides the other follows. `None` is the unified
+    /// column, which has no other.
+    pub(crate) fn side_scrolled(&self, side: Option<DiffSide>, x: Points) {
+        if (x - self.hscroll_x.get()).abs() < px(0.5) {
             return;
         }
         self.hscroll_x.set(x);
         let follower = match side {
-            DiffSide::Old => self.hscroll[1],
-            DiffSide::New => self.hscroll[0],
+            Some(DiffSide::Old) => self.hscroll[1],
+            Some(DiffSide::New) => self.hscroll[0],
+            None => return,
         };
         follower.scroll_to(point(x, px(0.0)), false);
+    }
+
+    /// How far the text is scrolled sideways, as its scroll views reported last.
+    pub(crate) fn side_offset(&self) -> Points {
+        self.hscroll_x.get()
+    }
+
+    /// Scrolls the text sideways to `x` at once. The platform clamps it to the room and reports
+    /// where it got, which [`Dv::side_offset`] then reads.
+    pub(crate) fn set_side_offset(&self, x: Points) {
+        for side in self.hscroll {
+            side.scroll_to(point(x, px(0.0)), false);
+        }
     }
 }
 

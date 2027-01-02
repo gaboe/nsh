@@ -128,7 +128,10 @@ the user's text size (`element::font_scaling`), as the core grows every text's (
 app's values, which the core grows). An unwrapped line is one line, clipped where its side ends, so a text the platform
 draws a little wider than measured is cut rather than wrapped over the next row. Widths are columns of the font's `0` (tabs as 4 columns, wide characters, CJK, fullwidth forms and emoji, as 2: their East Asian Width, so a side's box is never narrower than its text, which would wrap over the rows below; a line number's column is rounded up to a whole point and a half more, as the platforms round a text's measured width up); the split sides are as wide as the
 wider side's widest line and scroll sideways together (each side's `onScroll` scrolls the other, a move of under half a
-point ending the echo).
+point ending the echo). `sideOffset()` reads the offset those events reported last (the unified column, which reports as
+the new side, included), so it follows a wheel, momentum, the scroll bar, a selection drag and the clamp of a wider view
+alike; a side made anew (another `layout`) starts at 0. `setSideOffset(x)` sends every side there and keeps nothing:
+the platform clamps and reports where it got.
 
 Rows are not of one height: `Geometry` keeps every row's top (a prefix sum), found by binary search for the rows in
 view and a press's row. A row is its lines (one, or with `softWrap` the wrapped lines of its line, in a split row the
